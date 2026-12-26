@@ -1433,6 +1433,18 @@ void TBlobStorageController::Handle(NStorage::TEvNodeConfigInvokeOnRootResult::T
         {"response", ev->Get()->Record},
         {"success", success},
         {"retriable", retriable});
+    if (cmd.Request.HasUpdateBridgeGroupInfo()) {
+        const auto& update = cmd.Request.GetUpdateBridgeGroupInfo();
+        const auto groupId = TGroupId::FromProto(&update, &std::decay_t<decltype(update)>::GetGroupId);
+        const auto group = StaticGroups.find(groupId);
+        if (group == StaticGroups.end() || !group->second.Info ||
+                group->second.Info->GroupGeneration != update.GetGroupGeneration()) {
+            // ApplyStaticGroupUpdateForSyncers has retired this commit. Neither a retry nor
+            // its callback may touch a later synchronization of the same target group.
+            InvokeOnRootCommands.erase(it);
+            return;
+        }
+    }
     if (retriable) {
         auto ev = std::make_unique<NStorage::TEvNodeConfigInvokeOnRoot>();
         ev->Record.CopyFrom(cmd.Request);

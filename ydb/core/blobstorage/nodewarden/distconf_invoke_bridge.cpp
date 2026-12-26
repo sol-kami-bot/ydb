@@ -271,6 +271,9 @@ namespace NKikimr::NStorage {
 
         // update vdisk generations
         for (auto& vdisk : *ss->MutableVDisks()) {
+            if (vdisk.HasDonorMode() || vdisk.GetEntityStatus() == NKikimrBlobStorage::EEntityStatus::DESTROY) {
+                continue;
+            }
             auto vdiskId = VDiskIDFromVDiskID(vdisk.GetVDiskID());
             if (const auto it = referencedGroups.find(vdiskId.GroupID); it != referencedGroups.end()) {
                 vdiskId.GroupGeneration = it->second;

@@ -5402,7 +5402,12 @@ selector_config: []
         auto *donor = ss->AddVDisks();
         donor->CopyFrom(ss->GetVDisks(0));
         donor->MutableVDiskID()->SetGroupGeneration(0);
+        donor->MutableVDiskLocation()->SetVDiskSlotID(3);
         donor->MutableDonorMode();
+        auto *reference = ss->MutableVDisks(0)->AddDonors();
+        reference->MutableVDiskId()->CopyFrom(donor->GetVDiskID());
+        reference->MutableVDiskLocation()->CopyFrom(donor->GetVDiskLocation());
+        UNIT_ASSERT(!NStorage::ValidateConfig(config));
         auto *proxy = ss->MutableGroups(0);
         auto *group = proxy->MutableBridgeGroupState();
         group->MutablePile(1)->SetStage(TGroup::WRITE_KEEP);
@@ -5418,6 +5423,7 @@ selector_config: []
         UNIT_ASSERT_VALUES_EQUAL(group->GetPile(1).GetStage(), TGroup::BLOCKS);
         UNIT_ASSERT_VALUES_EQUAL(ss->GetVDisks(0).GetVDiskID().GetGroupGeneration(), 2);
         UNIT_ASSERT_VALUES_EQUAL(donor->GetVDiskID().GetGroupGeneration(), 0);
+        UNIT_ASSERT(!NStorage::ValidateConfig(config));
 
         // Even with all parts reported synced, only the second phase can finish the rejoin.
         details->MutablePileSyncState(0)->SetUnsyncedBSC(false);
