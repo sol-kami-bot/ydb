@@ -367,5 +367,21 @@ Y_UNIT_TEST_SUITE(BridgeSourceLoss) {
             }
         }
         UNIT_ASSERT(groups);
+
+        // The source now precedes the target. Disconnecting the target again must
+        // replace its old epoch even when it is not the first sync record.
+        const auto disconnected = change(1, TState::DISCONNECTED);
+        const auto nextEpoch = disconnected.GetClusterState().GetGeneration();
+        UNIT_ASSERT(nextEpoch > epoch);
+        UNIT_ASSERT_VALUES_EQUAL(disconnected.GetClusterStateDetails().PileSyncStateSize(), 2);
+        size_t targetCount = 0;
+        for (const auto& record : disconnected.GetClusterStateDetails().GetPileSyncState()) {
+            const auto index = TBridgePileId::FromProto(&record, &TRecord::GetBridgePileId).GetPileIndex();
+            UNIT_ASSERT(index == 1 || index == 2);
+            targetCount += index == 1;
+            UNIT_ASSERT_VALUES_EQUAL(record.GetBecameUnsyncedGeneration(), index == 1 ? nextEpoch : epoch);
+            UNIT_ASSERT(record.GetUnsyncedBSC());
+        }
+        UNIT_ASSERT_VALUES_EQUAL(targetCount, 1);
     }
 }
