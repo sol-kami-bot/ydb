@@ -378,6 +378,10 @@ void TVChunk::UpdateDirtyMap(const TDBGRestoreResponse& response)
 
     DoFlush(false);
     DoErase(false, TBlocksDirtyMap::EEraseType::Standard);
+    if (BlocksDirtyMap.NeedFlush() || BlocksDirtyMap.NeedErase()) {
+        // A restored tail below the batch threshold may never see another write.
+        ScheduleCleaningUp();
+    }
 }
 
 void TVChunk::DoStart()

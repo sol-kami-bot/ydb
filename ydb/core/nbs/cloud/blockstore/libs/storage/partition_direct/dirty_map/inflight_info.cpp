@@ -215,7 +215,9 @@ void TInflightInfo::FlushFailed(THostIndex host)
     Y_ABORT_UNLESS(!FlushConfirmed.Get(host));
 
     FlushRequested.Reset(host);
-    ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Flush);
+    if (!PBuffersLockCount) {
+        ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Flush);
+    }
 }
 
 THostMask TInflightInfo::GetRequestedFlushes() const
@@ -336,7 +338,11 @@ void TInflightInfo::UnlockPBuffer()
     if (PBuffersLockCount == 0) {
         ApplyBytes(WriteConfirmed, IReadyQueue::EPBufferCounter::Locked, false);
 
-        if (State == EState::PBufferWritten) {
+        // A read can remove a queued retry, or a route can fail while
+        // locked. Only requeue destinations that still need a request.
+        if (State == EState::PBufferWritten ||
+            (State == EState::PBufferFlushing && FlushRequested != FlushDesired))
+        {
             ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Flush);
         } else if (State == EState::PBufferFlushed) {
             ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Erase);

@@ -35,6 +35,47 @@ std::optional<TPBufferKey> GetSafeBarrierOnExecutor(
 
 Y_UNIT_TEST_SUITE(TVChunkTest)
 {
+    Y_UNIT_TEST_F(ShouldScheduleCleanupForRestoredTail, TBaseFixture)
+    {
+        Init();
+        const TPBufferKey key{.Generation = 7, .Lsn = 1};
+        DirectBlockGroup->RestoreDBGPBuffersHandler = [key](ui32)
+        {
+            TDBGRestoreResponse result;
+            for (THostIndex host = 0; host < 3; ++host) {
+                result.Meta.push_back({
+                    .PBufferKey = key,
+                    .Range = TBlockRange64::WithLength(10, 1),
+                    .HostIndex = host});
+            }
+            return NThreading::MakeFuture(std::move(result));
+        };
+        auto vchunk = std::make_shared<TVChunk>(
+            Runtime->GetActorSystem(0),
+            PartitionDirectService.get(),
+            VChunkConfig,
+            DirectBlockGroup,
+            10,
+            DefaultVChunkSize,
+            Counters);
+        vchunk->Start();
+        const auto timeout = TDuration::Seconds(10);
+        UNIT_ASSERT(WaitScheduledTasks(1, timeout));
+        auto executor = DirectBlockGroup->GetExecutor();
+        UNIT_ASSERT(GetSafeBarrierOnExecutor(executor, *vchunk) == key);
+        RunScheduledTasks();
+        UNIT_ASSERT(WaitFlushRequests(3, timeout));
+        SetFlushResult(TDBGFlushResponse{.Errors{MakeError(S_OK)}}, true);
+        DrainExecutor(executor);
+        UNIT_ASSERT(WaitScheduledTasks(1, timeout));
+        RunScheduledTasks();
+        UNIT_ASSERT(WaitEraseRequests(3, timeout));
+        SetEraseResult(TDBGEraseResponse{.Error = MakeError(S_OK)}, true);
+        DrainExecutor(executor);
+        UNIT_ASSERT(!GetSafeBarrierOnExecutor(executor, *vchunk).has_value());
+        vchunk->Stop().GetValue(timeout);
+    }
+
     Y_UNIT_TEST_F(ShouldScheduleCleanup, TBaseFixture)
     {
         Init();

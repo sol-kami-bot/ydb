@@ -324,6 +324,10 @@ public:
     [[nodiscard]] TString DebugPrintReadyToErase() const;
 
 private:
+    [[nodiscard]] bool HasOlderUnflushedOverlap(
+        TPBufferKey key,
+        TBlockRange64 range);
+
     using TInflightMap = TBlockRangeMap<TPBufferKey, TInflightInfo>;
     using TInflightDDiskReadsMap =
         TBlockRangeMap<ILockableRanges::TLockRangeHandle, THostMask>;

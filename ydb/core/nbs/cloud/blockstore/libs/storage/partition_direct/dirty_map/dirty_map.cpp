@@ -450,6 +450,32 @@ TReadHint TBlocksDirtyMap::MakeReadHint(TBlockRange64 range)
     return result;
 }
 
+bool TBlocksDirtyMap::HasOlderUnflushedOverlap(
+    TPBufferKey key,
+    TBlockRange64 range)
+{
+    bool found = false;
+    Inflight.EnumerateOverlapping(
+        range,
+        [&](TInflightMap::TFindItem& overlap)
+        {
+            using EState = TInflightInfo::EState;
+            const auto state = overlap.Value.GetState();
+            // Only writes that can still reach DDisk constrain the order.
+            // Sub-quorum remnants of a completed restore cannot issue flushes.
+            if (overlap.Key < key &&
+                (state == EState::PBufferPendingWrite ||
+                 state == EState::PBufferWritten ||
+                 state == EState::PBufferFlushing))
+            {
+                found = true;
+                return TInflightMap::EEnumerateContinuation::Stop;
+            }
+            return TInflightMap::EEnumerateContinuation::Continue;
+        });
+    return found;
+}
+
 TFlushHints TBlocksDirtyMap::MakeFlushHint(size_t batchSize)
 {
     TFlushHints result;
@@ -472,8 +498,10 @@ TFlushHints TBlocksDirtyMap::MakeFlushHint(size_t batchSize)
         Y_ABORT_UNLESS(item);
         auto& val = item->Value;
 
-        if (InflightDDiskReads.HasOverlaps(item->Range)) {
-            // Can't flush to DDisk during reading from overlapped range.
+        // A late sync of an older generation must never overwrite newer data.
+        if (InflightDDiskReads.HasOverlaps(item->Range) ||
+            HasOlderUnflushedOverlap(pBufferKey, item->Range))
+        {
             ReadyToFlush.insert(pBufferKey);
             continue;
         }
