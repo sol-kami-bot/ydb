@@ -1161,7 +1161,10 @@ Y_UNIT_TEST_SUITE(TDirtyMapTest)
         UNIT_ASSERT_VALUES_EQUAL(3, first.GetAllHints().size());
         for (const auto& [route, hint]: first.GetAllHints()) {
             if (route.DestinationHostIndex != 2) {
-                dirtyMap.FlushFinished(route, MakePBufferKeys(hint.Segments), {});
+                dirtyMap.FlushFinished(
+                    route,
+                    MakePBufferKeys(hint.Segments),
+                    {});
             }
         }
         dirtyMap.RegisterInflightWrite(newer, range);
@@ -1171,7 +1174,9 @@ Y_UNIT_TEST_SUITE(TDirtyMapTest)
             dirtyMap.MakeReadHint(range).RangeHints.at(0).PBufferKey == newer);
 
         // A read between failure and retry must not lose the last route.
-        const THostRoute delayed{.SourceHostIndex = 2, .DestinationHostIndex = 2};
+        const THostRoute delayed{
+            .SourceHostIndex = 2,
+            .DestinationHostIndex = 2};
         dirtyMap.FlushFinished(delayed, {}, {older});
         dirtyMap.LockPBuffer(older);
         UNIT_ASSERT(dirtyMap.MakeFlushHint(1).Empty());
@@ -1189,18 +1194,51 @@ Y_UNIT_TEST_SUITE(TDirtyMapTest)
             UNIT_ASSERT(hint.Segments.at(0).PBufferKey == newer);
             dirtyMap.FlushFinished(route, {newer}, {});
         }
-        UNIT_ASSERT(!dirtyMap.MakeReadHint(range).RangeHints.at(0).PBufferKey.Lsn);
-        // Erase the newer record first while an old read holds the other.
+        UNIT_ASSERT(
+            !dirtyMap.MakeReadHint(range).RangeHints.at(0).PBufferKey.Lsn);
+        // A restart while a read pins the older record must see both writes.
         dirtyMap.LockPBuffer(older);
+        UNIT_ASSERT(dirtyMap.MakeEraseHint(1).Empty());
+        dirtyMap.UnlockPBuffer(older);
+        TBlocksDirtyMap restarted(
+            config,
+            DefaultBlockSize,
+            DefaultVChunkSize / DefaultBlockSize);
+        for (THostIndex host: hosts) {
+            restarted.RestorePBuffer(newer, range, host);
+            restarted.RestorePBuffer(older, range, host);
+        }
+        UNIT_ASSERT(
+            restarted.MakeReadHint(range).RangeHints.at(0).PBufferKey == newer);
+
         auto erase = dirtyMap.MakeEraseHint(1);
         UNIT_ASSERT_VALUES_EQUAL(3, erase.GetAllHints().size());
         for (const auto& [host, hint]: erase.GetAllHints()) {
+            UNIT_ASSERT_VALUES_EQUAL(1, hint.Segments.size());
+            UNIT_ASSERT(hint.Segments.at(0).PBufferKey == older);
+            if (host != 2) {
+                dirtyMap.EraseFinished(host, {older}, {});
+            }
+        }
+        UNIT_ASSERT(dirtyMap.MakeEraseHint(1).Empty());
+        dirtyMap.EraseFinished(2, {}, {older});
+        auto retryErase = dirtyMap.MakeEraseHint(1);
+        UNIT_ASSERT_VALUES_EQUAL(1, retryErase.GetAllHints().size());
+        const auto& segments = retryErase.GetAllHints().at(2).Segments;
+        UNIT_ASSERT_VALUES_EQUAL(1, segments.size());
+        UNIT_ASSERT(segments.at(0).PBufferKey == older);
+        dirtyMap.EraseFinished(2, {older}, {});
+
+        UNIT_ASSERT(dirtyMap.GetSafeBarrierForErase() == newer);
+        auto last = dirtyMap.MakeEraseHint(1);
+        UNIT_ASSERT_VALUES_EQUAL(3, last.GetAllHints().size());
+        for (const auto& [host, hint]: last.GetAllHints()) {
             UNIT_ASSERT(hint.Segments.at(0).PBufferKey == newer);
             dirtyMap.EraseFinished(host, {newer}, {});
         }
-        dirtyMap.UnlockPBuffer(older);
-        UNIT_ASSERT_VALUES_EQUAL(1, dirtyMap.GetInflightCount());
-        UNIT_ASSERT(!dirtyMap.MakeReadHint(range).RangeHints.at(0).PBufferKey.Lsn);
+        UNIT_ASSERT_VALUES_EQUAL(0, dirtyMap.GetInflightCount());
+        UNIT_ASSERT(
+            !dirtyMap.MakeReadHint(range).RangeHints.at(0).PBufferKey.Lsn);
     }
 
     Y_UNIT_TEST(ShouldRestoreCompletePBuffer)

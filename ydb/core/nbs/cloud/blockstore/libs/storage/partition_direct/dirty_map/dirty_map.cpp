@@ -450,9 +450,10 @@ TReadHint TBlocksDirtyMap::MakeReadHint(TBlockRange64 range)
     return result;
 }
 
-bool TBlocksDirtyMap::HasOlderUnflushedOverlap(
+bool TBlocksDirtyMap::HasOlderOverlap(
     TPBufferKey key,
-    TBlockRange64 range)
+    TBlockRange64 range,
+    IReadyQueue::EQueueType queue)
 {
     bool found = false;
     Inflight.EnumerateOverlapping(
@@ -461,12 +462,15 @@ bool TBlocksDirtyMap::HasOlderUnflushedOverlap(
         {
             using EState = TInflightInfo::EState;
             const auto state = overlap.Value.GetState();
-            // Only writes that can still reach DDisk constrain the order.
-            // Sub-quorum remnants of a completed restore cannot issue flushes.
+            // A flushed record can still be replayed on restart until its
+            // erase is confirmed. Keep the newer copy durable until then.
+            const bool awaitingErase = state == EState::PBufferFlushed ||
+                                       state == EState::PBufferErasing;
             if (overlap.Key < key &&
                 (state == EState::PBufferPendingWrite ||
                  state == EState::PBufferWritten ||
-                 state == EState::PBufferFlushing))
+                 state == EState::PBufferFlushing ||
+                 (queue == IReadyQueue::EQueueType::Erase && awaitingErase)))
             {
                 found = true;
                 return TInflightMap::EEnumerateContinuation::Stop;
@@ -500,7 +504,10 @@ TFlushHints TBlocksDirtyMap::MakeFlushHint(size_t batchSize)
 
         // A late sync of an older generation must never overwrite newer data.
         if (InflightDDiskReads.HasOverlaps(item->Range) ||
-            HasOlderUnflushedOverlap(pBufferKey, item->Range))
+            HasOlderOverlap(
+                pBufferKey,
+                item->Range,
+                IReadyQueue::EQueueType::Flush))
         {
             ReadyToFlush.insert(pBufferKey);
             continue;
@@ -536,6 +543,15 @@ TEraseHints TBlocksDirtyMap::MakeEraseHint(size_t batchSize)
     for (TPBufferKey pBufferKey: readyToErase) {
         auto item = Inflight.GetValue(pBufferKey);
         Y_ABORT_UNLESS(item);
+
+        if (HasOlderOverlap(
+                pBufferKey,
+                item->Range,
+                IReadyQueue::EQueueType::Erase))
+        {
+            ReadyToErase.insert(pBufferKey);
+            continue;
+        }
 
         auto& val = item->Value;
 

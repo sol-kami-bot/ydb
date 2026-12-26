@@ -43,10 +43,10 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
         {
             TDBGRestoreResponse result;
             for (THostIndex host = 0; host < 3; ++host) {
-                result.Meta.push_back({
-                    .PBufferKey = key,
-                    .Range = TBlockRange64::WithLength(10, 1),
-                    .HostIndex = host});
+                result.Meta.push_back(
+                    {.PBufferKey = key,
+                     .Range = TBlockRange64::WithLength(10, 1),
+                     .HostIndex = host});
             }
             return NThreading::MakeFuture(std::move(result));
         };

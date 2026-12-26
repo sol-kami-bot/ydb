@@ -341,7 +341,8 @@ void TInflightInfo::UnlockPBuffer()
         // A read can remove a queued retry, or a route can fail while
         // locked. Only requeue destinations that still need a request.
         if (State == EState::PBufferWritten ||
-            (State == EState::PBufferFlushing && FlushRequested != FlushDesired))
+            (State == EState::PBufferFlushing &&
+             FlushRequested != FlushDesired))
         {
             ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Flush);
         } else if (State == EState::PBufferFlushed) {
