@@ -79,6 +79,56 @@ void MakeDirtyMapNeedFlush(TBlocksDirtyMap& dirtyMap)
 
 Y_UNIT_TEST_SUITE(TVChunkTest)
 {
+    Y_UNIT_TEST_F(ShouldNotFlushLateWriteAfterStop, TBaseFixture)
+    {
+        Init();
+
+        const auto range = TBlockRange16::WithLength(10, 1);
+        ExpectedRange = range;
+        RangeData = GenerateRandomString(BlockSize * range.Size());
+
+        auto callContext = MakeIntrusive<TCallContext>(static_cast<ui64>(0));
+        auto request =
+            std::make_shared<TWriteBlocksLocalRequest>(TRequestHeaders{
+                .VolumeConfig = PartitionDirectService->GetVolumeConfig(),
+                .RequestId = 1,
+                .Range = ConvertRangeSafe<TBlockRange64>(range)});
+        request->Sglist = MakeSgList();
+
+        auto vchunk = std::make_shared<TVChunk>(
+            Runtime->GetActorSystem(0),
+            TraceService.get(),
+            PartitionDirectService.get(),
+            DiskDescription,
+            VChunkConfig,
+            true,
+            DirtyMapStateProto,
+            DirectBlockGroup,
+            1,   // syncRequestsBatchSize
+            DefaultBlockSize,
+            DefaultVChunkSize);
+        vchunk->Start();
+
+        // Run write request
+        auto future =
+            vchunk->WriteBlocksLocal(callContext, request, NWilson::TTraceId());
+
+        // Wait for three PBuffers write requests.
+        UNIT_ASSERT_VALUES_EQUAL(
+            true,
+            WaitWriteRequests(3, TDuration::Seconds(10)));
+
+        // The final reply reaches quorum after the vChunk has stopped. A
+        // single record would otherwise fill a complete flush batch.
+        vchunk->Stop().GetValue(TDuration::Seconds(10));
+        SetWriteResult(TDBGWriteBlocksResponse{.Error = MakeError(S_OK)}, true);
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            future.GetValue(TDuration::Seconds(10)).Error.GetCode());
+        DrainExecutor(DirectBlockGroup->GetExecutor());
+        UNIT_ASSERT(FlushPromises.empty());
+    }
+
     Y_UNIT_TEST_F(ShouldScheduleCleanup, TBaseFixture)
     {
         Init();

@@ -88,6 +88,9 @@ private:
     void HandleConnect(
         const TEvTransportPrivate::TEvConnect::TPtr& ev,
         const NActors::TActorContext& ctx);
+    void HandleRecoveryTimeout(
+        const TEvTransportPrivate::TEvRecoveryTimeout::TPtr& ev,
+        const NActors::TActorContext& ctx);
     void HandleRecoveryUndelivered(
         const NActors::TEvents::TEvUndelivered::TPtr& ev,
         const NActors::TActorContext& ctx);

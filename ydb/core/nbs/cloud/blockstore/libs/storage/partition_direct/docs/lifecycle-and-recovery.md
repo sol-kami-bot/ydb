@@ -54,10 +54,13 @@ The executor lists every selected host once and replies after all have
 responded, naming the hosts whose list failed. Temporarily unavailable hosts
 remain in the mask. The DBG keeps the collected records and lists the failed
 hosts again with an exponential backoff from 100 ms to 10 s and no attempt
-limit, so a listing error never publishes a partial list. A host cannot be
-removed until the list is published: before that the drain check sees no
-records. The retry stops when the DBG is destroyed or its tablet generation is
-blocked. A vChunk stop wakes the IO waiting for the restore with an error. The
+limit, so a listing error never publishes a partial list. Each PB handshake
+and each List attempt has a 30-second deadline. A late reply cannot complete
+a later attempt. New RemoveHost requests wait for publication because the
+drain check cannot see the records yet. A persisted RemoveHost can be
+replayed as soon as the connection quorum is ready. Its slot is excluded
+from the result even if its List was still in flight.
+Retries stop when the DBG stops or its tablet generation is blocked. A vChunk stop wakes the IO waiting for the restore with an error. The
 DBG aggregates PB metadata by vChunk through
 `RestoreDBGPBuffers`. `TVChunk::UpdateDirtyMap` inserts each recovered record's
 original `(Generation, Lsn)`, range and host into the dirty map. Reads and

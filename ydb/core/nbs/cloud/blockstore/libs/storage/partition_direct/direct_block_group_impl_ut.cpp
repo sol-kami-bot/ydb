@@ -300,6 +300,37 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
         UNIT_ASSERT(response.Meta.front().PBufferKey == key);
     }
 
+    Y_UNIT_TEST_F(ShouldCancelDelayedSyncAfterStop, TDBGFixture)
+    {
+        auto executor = MakeExecutor();
+        auto transport = std::make_shared<TStorageTransportMock>();
+        auto dbg = MakeDirectBlockGroup(executor, transport);
+        WaitReady(executor, RunAndGetInitialReady(dbg));
+        WaitReady(executor, dbg->Stop());
+
+        // Simulate a prior cooldown callback firing on a locked DDisk.
+        auto pending = RunOnExecutor(
+            executor,
+            [dbg]
+            {
+                TVector<TPBufferSegment> segments;
+                for (ui64 lsn: {1, 2}) {
+                    segments.push_back(TPBufferSegment(
+                        TPBufferKey{.Generation = 1, .Lsn = lsn},
+                        TBlockRange16::WithLength(0, 1)));
+                }
+                return dbg->SyncWithPBuffer(0, 0, 0, segments, CreateTraceId());
+            });
+        auto response = WaitFuture(
+            executor,
+            WaitFuture(executor, pending, WaitTimeout),
+            WaitTimeout);
+        UNIT_ASSERT_VALUES_EQUAL(2, response.Errors.size());
+        for (const auto& error: response.Errors) {
+            UNIT_ASSERT_VALUES_EQUAL(E_CANCELLED, error.GetCode());
+        }
+    }
+
     Y_UNIT_TEST_F(ShouldCancelDDiskWaiterOnStop, TDBGFixture)
     {
         auto executor = MakeExecutor();

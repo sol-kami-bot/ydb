@@ -19,6 +19,10 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// A PB may stop after accepting a request while the IC session stays up.
+// Bound each attempt independently. The DBG owns retries and backoff.
+constexpr auto RecoveryAttemptTimeout = TDuration::Seconds(30);
+
 template <typename TEvent, typename TMap>
 void RejectAllPending(TMap& map)
 {
@@ -225,6 +229,15 @@ void TICStorageTransportActor::HandleConnect(
 
     const auto& request = *it->second;
 
+    using TCredentials = NKikimrBlobStorage::NDDisk::TQueryCredentials;
+    if (request.Credentials.RequestKind ==
+        TCredentials::REQUEST_KIND_TO_PERSISTENT_BUFFER)
+    {
+        ctx.Schedule(
+            RecoveryAttemptTimeout,
+            new TEvTransportPrivate::TEvRecoveryTimeout(requestId));
+    }
+
     // IC strips FlagForwardOnNondelivery. Track each recovery request even
     // when the remote service disappears without dropping the session.
     ctx.Send(
@@ -232,6 +245,28 @@ void TICStorageTransportActor::HandleConnect(
         std::make_unique<NDDisk::TEvConnect>(request.Credentials),
         IEventHandle::FlagTrackDelivery | IEventHandle::FlagSubscribeOnSession,
         requestId);
+}
+
+void TICStorageTransportActor::HandleRecoveryTimeout(
+    const TEvTransportPrivate::TEvRecoveryTimeout::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ctx);
+    // Cookies are unique across Connect and List. An expired timer or late
+    // response cannot satisfy a newer attempt for the same host.
+    const auto id = ev->Get()->RequestId;
+    using TStatus = NKikimrBlobStorage::NDDisk::TReplyStatus;
+    if (auto* r = ListPBufferEntriesRequests.FindPtr(id)) {
+        NKikimrBlobStorage::NDDisk::TEvListPersistentBufferResult result;
+        SetErrorStatus(TStatus::ERROR, "PBuffer List timed out", result);
+        (*r)->Promise.SetValue(std::move(result));
+        ListPBufferEntriesRequests.erase(id);
+    } else if (auto* r = ConnectRequests.FindPtr(id)) {
+        NKikimrBlobStorage::NDDisk::TEvConnectResult result;
+        SetErrorStatus(TStatus::ERROR, "PBuffer handshake timed out", result);
+        (*r)->ConnectPromise.SetValue(std::move(result));
+        ConnectRequests.erase(id);
+    }
 }
 
 void TICStorageTransportActor::HandleRecoveryUndelivered(
@@ -1347,6 +1382,10 @@ void TICStorageTransportActor::HandleListPersistentBuffer(
     auto request =
         std::make_unique<NDDisk::TEvListPersistentBuffer>(msg->Credentials);
 
+    ctx.Schedule(
+        RecoveryAttemptTimeout,
+        new TEvTransportPrivate::TEvRecoveryTimeout(requestId));
+
     // A retry can use a different IC session from the original Connect.
     // Track it even if no new token was required after the disconnect.
     ICSubscribedNodes.try_emplace(msg->ServiceId.NodeId());
@@ -1382,11 +1421,11 @@ void TICStorageTransportActor::HandleListPersistentBufferResult(
         request.Promise.SetValue(std::move(ev->Get()->Record));
         ListPBufferEntriesRequests.erase(requestId);
     } else {
-        // That means that request is already completed
-        LOG_ERROR(
+        // Late replies are expected after a timeout or disconnect.
+        LOG_DEBUG(
             ctx,
             NKikimrServices::NBS_PARTITION,
-            "%s ListPBufferEntries with requestId# %lu not found",
+            "%s Ignoring late ListPBufferEntries reply for requestId# %lu",
             LogTitle.GetWithTime().c_str(),
             requestId);
     }
@@ -1632,6 +1671,7 @@ STFUNC(TICStorageTransportActor::StateWork)
         cFunc(TEvents::TEvPoison::EventType, PassAway);
 
         HFunc(TEvTransportPrivate::TEvConnect, HandleConnect);
+        HFunc(TEvTransportPrivate::TEvRecoveryTimeout, HandleRecoveryTimeout);
         HFunc(TEvents::TEvUndelivered, HandleRecoveryUndelivered);
         HFunc(NDDisk::TEvConnectResult, HandleConnectResult);
         HFunc(TEvents::TEvWakeup, HandleRegistrationRetry);

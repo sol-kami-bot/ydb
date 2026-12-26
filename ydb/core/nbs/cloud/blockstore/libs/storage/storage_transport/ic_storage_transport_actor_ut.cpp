@@ -218,6 +218,87 @@ Y_UNIT_TEST_SUITE(TICStorageTransportRegistrationTest)
         UNIT_ASSERT(fixture.Future.GetValue().GetStatus() == TStatus::ERROR);
     }
 
+    Y_UNIT_TEST(DeliveredListTimesOutAndIgnoresLateReply)
+    {
+        TRegistrationFixture fixture;
+        fixture.IssueToken();
+        fixture.Complete(TStatus::OK, TStatus::OK);
+        auto& runtime = fixture.Runtime;
+        auto start = [&]
+        {
+            auto request =
+                std::make_unique<TEvTransportPrivate::TEvListPBufferEntries>(
+                    fixture.Service,
+                    NDDisk::TQueryCredentials::ToPersistentBuffer(
+                        fixture.Future.GetValue().GetConnectionToken()));
+            auto future = request->Promise.GetFuture();
+            runtime.Send(
+                new IEventHandle(
+                    fixture.Transport,
+                    fixture.Peer,
+                    request.release()),
+                1);
+            auto list =
+                runtime.WaitForEdgeActorEvent<NDDisk::TEvListPersistentBuffer>(
+                    fixture.Peer,
+                    false);
+            return std::make_pair(future, ui64(list->Cookie));
+        };
+        auto [first, oldCookie] = start();
+        // The peer consumed List but disappeared before its deferred I/O
+        // completed.
+        runtime.Sim([&] { return !first.HasValue(); });
+        UNIT_ASSERT(first.GetValue().GetStatus() == TStatus::ERROR);
+
+        auto [second, cookie] = start();
+        UNIT_ASSERT_VALUES_UNEQUAL(oldCookie, cookie);
+        auto reply = [&](ui64 id, TStatus::E status)
+        {
+            auto result =
+                std::make_unique<NDDisk::TEvListPersistentBufferResult>();
+            result->Record.SetStatus(status);
+            runtime.Send(
+                new IEventHandle(
+                    fixture.Transport,
+                    fixture.Peer,
+                    result.release(),
+                    0,
+                    id),
+                1);
+        };
+        reply(oldCookie, TStatus::BLOCKED);
+        reply(cookie, TStatus::OK);
+        runtime.Sim([&] { return !second.HasValue(); });
+        UNIT_ASSERT(second.GetValue().GetStatus() == TStatus::OK);
+    }
+
+    Y_UNIT_TEST(RegistrationProbeTimesOutAfterDelivery)
+    {
+        TRegistrationFixture fixture;
+        fixture.IssueToken();
+        auto& runtime = fixture.Runtime;
+        auto registration =
+            runtime.WaitForEdgeActorEvent<NDDisk::TEvRegisterPersistentBuffer>(
+                fixture.Peer,
+                false);
+        runtime.Send(
+            new IEventHandle(
+                fixture.Transport,
+                fixture.Peer,
+                new NDDisk::TEvRegisterPersistentBufferResult(TStatus::OK),
+                0,
+                registration->Cookie),
+            1);
+        auto probe =
+            runtime.WaitForEdgeActorEvent<NDDisk::TEvListPersistentBuffer>(
+                fixture.Peer,
+                false);
+        UNIT_ASSERT_VALUES_EQUAL(registration->Cookie, probe->Cookie);
+        UNIT_ASSERT(!fixture.Future.HasValue());
+        runtime.Sim([&] { return !fixture.Future.HasValue(); });
+        UNIT_ASSERT(fixture.Future.GetValue().GetStatus() == TStatus::ERROR);
+    }
+
     Y_UNIT_TEST(PropagatesTokenFailure)
     {
         TRegistrationFixture fixture;

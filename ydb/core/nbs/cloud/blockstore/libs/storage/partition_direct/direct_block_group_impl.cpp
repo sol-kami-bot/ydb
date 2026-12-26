@@ -353,14 +353,15 @@ IOraclePtr TDirectBlockGroup::GetOracle()
     return &Oracle;
 }
 
-void TDirectBlockGroup::Schedule(TDuration delay, TCallback callback)
+bool TDirectBlockGroup::Schedule(TDuration delay, TCallback callback)
 {
     if (Stopping) {
-        return;
+        return false;
     }
     Y_ABORT_UNLESS(Service);
 
     Service->ScheduleAfterDelay(Executor, delay, std::move(callback));
+    return true;
 }
 
 std::shared_ptr<NWilson::TSpan> TDirectBlockGroup::CreateChildSpan(
@@ -1002,6 +1003,14 @@ NThreading::TFuture<TDBGFlushResponse> TDirectBlockGroup::SyncWithPBuffer(
     const NWilson::TTraceId& traceId)
 {
     Y_ABORT_UNLESS(ExecutorThreadChecker.Check());
+
+    // A cooldown timer accepted before Stop can fire on a still locked session.
+    if (Stopping) {
+        return MakeFuture(TDBGFlushResponse{
+            .Errors = TVector<NProto::TError>(
+                segments.size(),
+                MakeError(E_CANCELLED, "DBG stopped"))});
+    }
 
     auto childSpan = CreateChildSpan(traceId, "NbsPartition.SyncWithPBuffer");
     auto promise = NewPromise<TDBGFlushResponse>();

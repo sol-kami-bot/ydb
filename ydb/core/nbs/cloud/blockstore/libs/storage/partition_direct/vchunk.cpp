@@ -821,7 +821,7 @@ void TVChunk::DoWriteBlocksLocal(std::shared_ptr<TWriteRequestBundle> bundle)
 void TVChunk::DoFlush(bool force)
 {
     Y_ABORT_UNLESS(ExecutorThreadChecker.Check());
-    if (!BlocksDirtyMap->NeedFlush()) {
+    if (Stopped || !BlocksDirtyMap->NeedFlush()) {
         return;
     }
 
@@ -893,6 +893,9 @@ void TVChunk::OnFlushResponse(const TFlushRequestExecutor::TResponse& response)
     }
 
     UpdatePendingCounters();
+    if (Stopped) {
+        return;
+    }
 
     DoErase(false, TBlocksDirtyMap::EEraseType::Standard);
     MaybeStartPersist();
