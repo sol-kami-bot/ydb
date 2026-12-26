@@ -114,6 +114,34 @@ namespace NKikimr::NStorage {
                         state->SetBecameUnsyncedGeneration(clusterState->GetGeneration());
                         state->SetUnsyncedBSC(true);
 
+                        // BSC may have completed a target using a source that no longer receives writes.
+                        // Start a new sync epoch for every unfinished target when a possible source is lost.
+                        std::vector<size_t> restart;
+                        if (Self->StorageConfig->GetClusterState().GetPerPileState(changedPileIndex) ==
+                                NKikimrBridge::TClusterState::SYNCHRONIZED) {
+                            for (size_t i = 0; i < numPiles; ++i) {
+                                const auto status = clusterState->GetPerPileState(i);
+                                if (status == NKikimrBridge::TClusterState::NOT_SYNCHRONIZED_1 ||
+                                        status == NKikimrBridge::TClusterState::NOT_SYNCHRONIZED_2) {
+                                    restart.push_back(i);
+                                }
+                            }
+                        }
+                        for (size_t i : restart) {
+                            const auto id = TBridgePileId::FromPileIndex(i);
+                            auto *records = details->MutablePileSyncState();
+                            using TRecord = NKikimrBridge::TClusterStateDetails::TPileSyncState;
+                            for (int j = records->size(); j > 0; --j) {
+                                if (TBridgePileId::FromProto(&records->Get(j - 1), &TRecord::GetBridgePileId) == id) {
+                                    records->DeleteSubrange(j - 1, 1);
+                                }
+                            }
+                            auto *record = records->Add();
+                            id.CopyToProto(record, &TRecord::SetBridgePileId);
+                            record->SetBecameUnsyncedGeneration(clusterState->GetGeneration());
+                            record->SetUnsyncedBSC(true);
+                        }
+
                         // spin generations for all static groups and update this pile's state to BLOCKS
                         auto *ss = config.MutableBlobStorageConfig()->MutableServiceSet();
                         THashMap<TGroupId, NKikimrBlobStorage::TGroupInfo*> groupMap;
@@ -130,6 +158,12 @@ namespace NKikimr::NStorage {
                             auto *pile = state->MutablePile(changedPileIndex);
                             pile->ClearStage();
                             pile->SetBecameUnsyncedGeneration(clusterState->GetGeneration() + 1);
+                            for (size_t i : restart) {
+                                Y_ABORT_UNLESS(i < state->PileSize());
+                                auto *target = state->MutablePile(i);
+                                target->ClearStage();
+                                target->SetBecameUnsyncedGeneration(clusterState->GetGeneration());
+                            }
                             group->SetGroupGeneration(group->GetGroupGeneration() + 1);
                             for (auto& pile : *state->MutablePile()) {
                                 const auto refGroupId = TGroupId::FromProto(&pile, &NKikimrBridge::TGroupState::TPile::GetGroupId);
