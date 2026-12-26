@@ -2190,6 +2190,26 @@ Y_UNIT_TEST_SUITE(TDDiskActorTest) {
         write->AddPayload(TRope(MakeData('Z', BlockSize)));
         AssertStatus(SendToDDiskAndWait<NDDisk::TEvWritePersistentBufferResult>(
             ctx, disk.PBServiceId, write.release()), TReplyStatus::ERROR);
+
+        // The failed coordinator can still forward a self-contained write.
+        const auto healthy = ctx.CreateDDisk(15, 1);
+        const std::vector<std::tuple<ui32, ui32, ui32>> targets = {
+            {NodeId, disk.PDiskId, disk.SlotId},
+            {NodeId, healthy.PDiskId, healthy.SlotId},
+        };
+        auto multi = std::make_unique<NDDisk::TEvWritePersistentBuffers>(
+            creds, NDDisk::TBlockSelector{7, 0, BlockSize}, 43, NDDisk::TWriteInstruction(0), targets, 1000);
+        multi->AddPayload(TRope(MakeData('W', BlockSize)));
+        SendToDDisk(ctx, disk.PBServiceId, multi.release());
+        auto raw = ctx.WaitPDiskRequest<NPDisk::TEvChunkWriteRaw>(healthy);
+        ctx.SendPDiskResponse(healthy, *raw, new NPDisk::TEvChunkWriteRawResult(NKikimrProto::OK, ""));
+        auto reply = WaitFromDDisk<NDDisk::TEvWritePersistentBuffersResult>(ctx);
+        UNIT_ASSERT_VALUES_EQUAL(reply->Get()->Record.ResultSize(), 2);
+        for (const auto& item : reply->Get()->Record.GetResult()) {
+            const auto expected = item.GetPersistentBufferId().GetPDiskId() == healthy.PDiskId
+                ? TReplyStatus::OK : TReplyStatus::ERROR;
+            UNIT_ASSERT_VALUES_EQUAL(item.GetResult().GetStatus(), expected);
+        }
     }
 
     TDiskHandle CreateDDiskWithRestoredChunkData(TTestContext& ctx, ui32 pdiskId, ui32 slotId,

@@ -332,12 +332,11 @@ namespace {
             REJECT_PB_QUERY(BatchErasePersistentBuffer, &Counters.Interface.ErasePersistentBuffer)
             REJECT_PB_QUERY(ListPersistentBuffer, &Counters.Interface.ListPersistentBuffer)
 #undef REJECT_PB_QUERY
-            case TEv::EvWritePersistentBuffers:
+            // A plain multi-write carries its own payload. Forward it so each
+            // target (including this failed buffer) reports its own status.
             case TEv::EvReadThenWritePersistentBuffers: {
                 auto result = std::make_unique<TEvWritePersistentBuffersResult>();
-                const auto& ids = ev.GetTypeRewrite() == TEv::EvWritePersistentBuffers
-                    ? ev.Get<TEvWritePersistentBuffers>()->Record.GetPersistentBufferIds()
-                    : ev.Get<TEvReadThenWritePersistentBuffers>()->Record.GetPersistentBufferIds();
+                const auto& ids = ev.Get<TEvReadThenWritePersistentBuffers>()->Record.GetPersistentBufferIds();
                 for (const auto& id : ids) {
                     auto* item = result->Record.AddResult();
                     item->MutablePersistentBufferId()->CopyFrom(id);

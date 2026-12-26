@@ -207,6 +207,8 @@ private:
         return InitialReadyPromise.HasValue();
     }
 
+    void TryStartPBufferRestore();
+    void RetryFailedPBufferConnections();
     void DoListPBuffers();
     void OnPBuffersListed(const TAggregatedListPBufferResponse& response);
 
@@ -268,6 +270,8 @@ private:
     IPartitionDirectService* Service = nullptr;
     TVector<TDDiskConnection> DDiskConnections;
     TVector<TDDiskConnection> PBufferConnections;
+    const size_t InitialPBufferCount;
+    bool PBufferRetryScheduled = false;
     TDDiskIdToHostIndex PBufferIdToHostIndex;
     TVector<TVChunkWeakPtr> VChunks;
     TOracle Oracle;

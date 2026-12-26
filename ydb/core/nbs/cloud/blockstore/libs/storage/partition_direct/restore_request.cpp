@@ -16,9 +16,11 @@ namespace NYdb::NBS::NBlockStore::NStorage::NPartitionDirect {
 
 TRestoreRequestExecutor::TRestoreRequestExecutor(
     NActors::TActorSystem* actorSystem,
-    IDirectBlockGroupPtr directBlockGroup)
+    IDirectBlockGroupPtr directBlockGroup,
+    size_t hostCount)
     : ActorSystem(actorSystem)
     , DirectBlockGroup(std::move(directBlockGroup))
+    , HostCount(hostCount)
     , Response(std::make_unique<TAggregatedListPBufferResponse>())
 {}
 
@@ -36,7 +38,7 @@ TRestoreRequestExecutor::~TRestoreRequestExecutor()
 
 void TRestoreRequestExecutor::Run()
 {
-    for (THostIndex i = 0; i < DirectBlockGroupHostCount; ++i) {
+    for (THostIndex i = 0; i < HostCount; ++i) {
         DoRun(i);
     }
 }
@@ -72,7 +74,7 @@ void TRestoreRequestExecutor::OnResponse(
     }
 
     Response->Meta[hostIndex] = std::move(response.Meta);
-    if (Response->Meta.size() == DirectBlockGroupHostCount) {
+    if (Response->Meta.size() == HostCount) {
         Reply(MakeError(S_OK));
     }
 }
