@@ -557,7 +557,8 @@ void TVChunk::DoWriteBlocksLocal(std::shared_ptr<TWriteRequestBundle> bundle)
 
     WaitForDirtyMapReady();
     if (HasError(RestoreError)) {
-        bundle->SendFinalReply(TWriteBlocksLocalResponse{.Error = RestoreError});
+        bundle->SendFinalReply(
+            TWriteBlocksLocalResponse{.Error = RestoreError});
         return;
     }
 

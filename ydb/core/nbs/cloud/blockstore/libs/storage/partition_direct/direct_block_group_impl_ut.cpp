@@ -158,7 +158,9 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
             auto restore = RunOnExecutor(
                 executor,
                 [dbg, index] { return dbg->RestoreDBGPBuffers(index); });
-            UNIT_ASSERT_VALUES_UNEQUAL(S_OK, GetResponse(restore).Error.GetCode());
+            UNIT_ASSERT_VALUES_UNEQUAL(
+                S_OK,
+                GetResponse(restore).Error.GetCode());
         }
     }
 
@@ -235,6 +237,7 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
                 return TStorageTransportMock::ListPBufferEntries(connection);
             }
         };
+
         auto executor = MakeExecutor();
         auto transport = std::make_unique<TDelayedListTransport>();
         auto last = transport->Last;
@@ -262,6 +265,7 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
         struct TRetryTransport: TStorageTransportMock
         {
             size_t FailuresLeft = 3;
+
             TConnectResultFutures Connect(
                 const NTransport::THostConnection& connection) override
             {
@@ -276,6 +280,7 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
                 return result;
             }
         };
+
         auto executor = MakeExecutor();
         auto transport = std::make_unique<TRetryTransport>();
         auto* mock = transport.get();
@@ -288,9 +293,8 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
         UNIT_ASSERT_VALUES_EQUAL(S_OK, GetResponse(restored).Error.GetCode());
         const auto& ids = mock->GetPBufferIds();
         for (size_t i = 0; i < ids.size(); ++i) {
-            const auto attempts = mock->GetConnectCredentials(
-                EConnectionType::PBuffer,
-                ids[i]);
+            const auto attempts =
+                mock->GetConnectCredentials(EConnectionType::PBuffer, ids[i]);
             UNIT_ASSERT_VALUES_EQUAL(i < 3 ? 2u : 1u, attempts.size());
         }
     }
@@ -302,7 +306,8 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
             TFuture<NKikimrBlobStorage::NDDisk::TEvListPersistentBufferResult>
             ListPBufferEntries(const NTransport::THostConnection&) override
             {
-                NKikimrBlobStorage::NDDisk::TEvListPersistentBufferResult result;
+                NKikimrBlobStorage::NDDisk::TEvListPersistentBufferResult
+                    result;
                 result.SetStatus(TReplyStatus::ERROR);
                 return MakeFuture(std::move(result));
             }

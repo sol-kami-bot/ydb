@@ -1051,7 +1051,8 @@ NThreading::TFuture<TDBGRestoreResponse> TDirectBlockGroup::RestoreDBGPBuffers(
             Y_ABORT_UNLESS(threadChecker.Check());
 
             if (HasError(result.GetValue())) {
-                promise.SetValue(TDBGRestoreResponse{.Error = result.GetValue()});
+                promise.SetValue(
+                    TDBGRestoreResponse{.Error = result.GetValue()});
             } else if (auto self = weakSelf.lock()) {
                 self->DoRestore(std::move(promise), vChunkIndex);
             } else {
@@ -1549,11 +1550,13 @@ void TDirectBlockGroup::TryStartPBufferRestore()
     if (connected >= QuorumDirectBlockGroupHostCount) {
         // The endpoint may open, but no vchunk can use an incomplete map.
         RestoredPBuffersPromise.SetValue(std::move(error));
-    } else if (InitialPBufferCount - failed < QuorumDirectBlockGroupHostCount &&
-               !PBufferRetryScheduled)
+    } else if (
+        InitialPBufferCount - failed < QuorumDirectBlockGroupHostCount &&
+        !PBufferRetryScheduled)
     {
-        // Quorum is impossible. Retry failed connects together without replacing
-        // the promise already observed by vchunks or reissuing pending RPCs.
+        // Quorum is impossible. Retry failed connects together without
+        // replacing the promise already observed by vchunks or reissuing
+        // pending RPCs.
         PBufferRetryScheduled = true;
         Schedule(
             TDuration::Seconds(1),

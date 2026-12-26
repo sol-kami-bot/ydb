@@ -2208,7 +2208,7 @@ Y_UNIT_TEST_SUITE(TDDiskActorTest) {
         for (const auto& item : reply->Get()->Record.GetResult()) {
             const auto expected = item.GetPersistentBufferId().GetPDiskId() == healthy.PDiskId
                 ? TReplyStatus::OK : TReplyStatus::ERROR;
-            UNIT_ASSERT_VALUES_EQUAL(item.GetResult().GetStatus(), expected);
+            UNIT_ASSERT(item.GetResult().GetStatus() == expected);
         }
     }
 

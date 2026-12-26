@@ -627,8 +627,7 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
     {
         Init();
 
-        auto restorePromise =
-            NThreading::NewPromise<TDBGRestoreResponse>();
+        auto restorePromise = NThreading::NewPromise<TDBGRestoreResponse>();
         DirectBlockGroup->RestoreDBGPBuffersHandler =
             [restorePromise](const auto& vChunkIndex) mutable
         {
@@ -689,7 +688,8 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
                 restorePromise.SetValue(
                     TDBGRestoreResponse{.Error = MakeError(E_FAIL)});
                 return true;
-            }).GetValue(TDuration::Seconds(10));
+            })
+            .GetValue(TDuration::Seconds(10));
 
         const auto timeout = TDuration::Seconds(10);
         UNIT_ASSERT_VALUES_EQUAL(
