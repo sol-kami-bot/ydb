@@ -270,7 +270,8 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
                             executor,
                             [dbg] { return dbg->RestoreDBGPBuffers(0); })
                             .GetValue(WaitTimeout);
-        auto second = transport->SetPendingConnect(EConnectionType::PBuffer, id);
+        auto second =
+            transport->SetPendingConnect(EConnectionType::PBuffer, id);
         const TPBufferKey key{.Generation = 1, .Lsn = 23};
         transport->ListResponsesByPBufferId[id] =
             MakeFuture(TStorageTransportMock::MakeListing({key}));
@@ -282,8 +283,7 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
         DrainExecutor(executor);
         const auto attempts = RunOnExecutor(
                                   executor,
-                                  [transport, id]
-                                  {
+                                  [transport, id] {
                                       return transport->GetConnectCredentials(
                                           EConnectionType::PBuffer,
                                           id);
@@ -321,8 +321,12 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
         failed.SetStatus(NKikimrBlobStorage::NDDisk::TReplyStatus::ERROR);
         list.SetValue(std::move(failed));
         DrainExecutor(executor);
-        UNIT_ASSERT(!restored.HasValue());
-        UNIT_ASSERT_VALUES_EQUAL(ids.size(), transport->RequestedPBufferIds.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_CANCELLED,
+            restored.GetValue(WaitTimeout).Error.GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            ids.size(),
+            transport->RequestedPBufferIds.size());
     }
 
     Y_UNIT_TEST_F(ShouldFinishRestoreAfterLastRetrySlotRemoved, TDBGFixture)
@@ -357,7 +361,9 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
         list.SetValue(TStorageTransportMock::MakeListing({{1, 27}}));
         DrainExecutor(executor);
         UNIT_ASSERT(result.Meta.empty());
-        UNIT_ASSERT_VALUES_EQUAL(hostCount, transport->RequestedPBufferIds.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            hostCount,
+            transport->RequestedPBufferIds.size());
     }
 
     Y_UNIT_TEST_F(ShouldReacquireSlotAfterGrowthDuringConnect, TDBGFixture)
@@ -392,7 +398,9 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
             .GetValue(WaitTimeout);
         pending.SetValue(TStorageTransportMock::MakeConnectResult());
         WaitFuture(executor, restored, WaitTimeout);
-        UNIT_ASSERT_VALUES_EQUAL(hostCount, transport->RequestedPBufferIds.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            hostCount,
+            transport->RequestedPBufferIds.size());
         UNIT_ASSERT(transport->RequestedPBufferIds.back() == ids.back());
     }
 

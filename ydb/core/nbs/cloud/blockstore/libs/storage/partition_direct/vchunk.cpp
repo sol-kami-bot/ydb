@@ -601,8 +601,13 @@ void TVChunk::DoStart()
         [weakSelf = weak_from_this()]   //
         (const TFuture<TDBGRestoreResponse>& f) mutable
         {
-            if (auto self = weakSelf.lock()) {
-                self->UpdateDirtyMap(f.GetValue());
+            if (auto self = weakSelf.lock(); self && !self->Stopped) {
+                const auto& response = f.GetValue();
+                if (HasError(response.Error)) {
+                    self->DoStop();
+                    return;
+                }
+                self->UpdateDirtyMap(response);
             }
         });
 }
@@ -696,7 +701,7 @@ void TVChunk::DoReadBlocksLocal(
         Executor->ExecuteSimple(
             [weakSelf = weak_from_this(),
              executor = Executor,
-             waitReady = readHint.WaitReady,
+             waitReady = WaitAny(readHint.WaitReady, StopRequested.GetFuture()),
              promise = std::move(promise),
              vchunkRange,
              callContext = std::move(callContext),
@@ -1151,7 +1156,7 @@ void TVChunk::ScheduleCleaningUp()
 {
     Y_ABORT_UNLESS(ExecutorThreadChecker.Check());
 
-    if (CleaningUpScheduled) {
+    if (Stopped || CleaningUpScheduled) {
         return;
     }
 
@@ -1171,7 +1176,9 @@ void TVChunk::ScheduleCleaningUp()
         {
             if (auto self = weakSelf.lock()) {
                 self->CleaningUpScheduled = false;
-                self->CleaningUp();
+                if (!self->Stopped) {
+                    self->CleaningUp();
+                }
             }
         });
 }

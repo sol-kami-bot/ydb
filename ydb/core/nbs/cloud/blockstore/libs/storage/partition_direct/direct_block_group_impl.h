@@ -322,7 +322,9 @@ private:
 
     bool BlockedGenerationDetected = false;
     bool Stopping = false;
-    THashMap<THostIndex, NThreading::TPromise<TListPBufferResponse>> PendingLists;
+    NThreading::TPromise<void> StopRequested = NThreading::NewPromise();
+    THashMap<THostIndex, NThreading::TPromise<TListPBufferResponse>>
+        PendingLists;
 
     // One-shot signal of the FIRST time the locked quorum was reached. Used
     // ONLY to gate the synchronous tablet start (wait for readiness before

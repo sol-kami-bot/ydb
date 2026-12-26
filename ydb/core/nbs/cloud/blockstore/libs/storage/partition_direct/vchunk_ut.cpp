@@ -1525,6 +1525,62 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
         onStop.GetValue(TDuration::Seconds(10));
     }
 
+    Y_UNIT_TEST_F(ShouldStopReadWaitingForPBufferQuorum, TBaseFixture)
+    {
+        Init();
+        DirectBlockGroup->RestoreDBGPBuffersHandler = [](ui32)
+        {
+            TDBGRestoreResponse response;
+            response.Meta.push_back(
+                {.PBufferKey = {.Generation = 1, .Lsn = 1},
+                 .Range = TBlockRange16::WithLength(0, 1),
+                 .HostIndex = 0});
+            return NThreading::MakeFuture(std::move(response));
+        };
+
+        const auto range = TBlockRange16::WithLength(0, 1);
+        ExpectedRange = range;
+        RangeData = GenerateRandomString(BlockSize * range.Size());
+
+        auto vchunk = std::make_shared<TVChunk>(
+            Runtime->GetActorSystem(0),
+            TraceService.get(),
+            PartitionDirectService.get(),
+            DiskDescription,
+            VChunkConfig,
+            false,
+            DirtyMapStateProto,
+            DirectBlockGroup,
+            3,   // syncRequestsBatchSize
+            DefaultBlockSize,
+            DefaultVChunkSize);
+        vchunk->Start();
+        DrainExecutor(DirectBlockGroup->GetExecutor());
+
+        auto callContext = MakeIntrusive<TCallContext>(static_cast<ui64>(0));
+        TString readBuffer(BlockSize * range.Size(), '\0');
+        auto readRequest =
+            std::make_shared<TReadBlocksLocalRequest>(TRequestHeaders{
+                .VolumeConfig = PartitionDirectService->GetVolumeConfig(),
+                .RequestId = 2,
+                .Range = ConvertRangeSafe<TBlockRange64>(range)});
+        readRequest->Sglist = TGuardedSgList(
+            TSgList{TBlockDataRef{readBuffer.data(), readBuffer.size()}});
+        auto readFuture = vchunk->ReadBlocksLocal(
+            callContext,
+            readRequest,
+            NWilson::TTraceId());
+
+        DrainExecutor(DirectBlockGroup->GetExecutor());
+        DrainExecutor(DirectBlockGroup->GetExecutor());
+        UNIT_ASSERT(IsDirtyMapReady(*vchunk));
+        UNIT_ASSERT(!readFuture.HasValue());
+        auto stopped = vchunk->Stop();
+        const auto& result = readFuture.GetValue(TDuration::Seconds(10));
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, result.Error.GetCode());
+        stopped.GetValue(TDuration::Seconds(10));
+    }
+
     // A second UpdateDirtyMap call (resync path) must
     // not try to SetValue on an already-resolved DirtyMapReady promise (which
     // would raise an exception), and operations issued afterwards must complete

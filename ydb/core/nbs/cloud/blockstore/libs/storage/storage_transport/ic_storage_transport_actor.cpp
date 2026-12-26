@@ -1377,13 +1377,16 @@ void TICStorageTransportActor::HandleListPersistentBuffer(
     auto request =
         std::make_unique<NDDisk::TEvListPersistentBuffer>(msg->Credentials);
 
+    // A retry can use a different IC session from the original Connect.
+    // Track it even if no new token was required after the disconnect.
+    ICSubscribedNodes.try_emplace(msg->ServiceId.NodeId());
     SendWithUndeliveryTracking(
         ctx,
         msg->ServiceId,
         std::move(request),
         requestId,
         NWilson::TTraceId(),
-        ESubscribeOnSession::No);
+        ESubscribeOnSession::Yes);
 }
 
 void TICStorageTransportActor::HandleListPersistentBufferUndelivery(

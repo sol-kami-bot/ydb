@@ -382,9 +382,11 @@ NThreading::TFuture<void> TDirectBlockGroup::Stop()
         [self = shared_from_this(), stopped]() mutable
         {
             self->Stopping = true;
+            self->StopRequested.TrySetValue();
             const auto error = MakeError(E_CANCELLED, "DBG stopped");
             for (size_t i = 0; i < self->Connections.GetSlotCount(); ++i) {
-                self->Connections.GetPBuffer(i).ConnectPromise.TrySetValue(error);
+                self->Connections.GetPBuffer(i).ConnectPromise.TrySetValue(
+                    error);
             }
             auto pending = std::move(self->PendingLists);
             for (auto& [_, promise]: pending) {
@@ -1329,7 +1331,9 @@ NThreading::TFuture<TDBGRestoreResponse> TDirectBlockGroup::RestoreDBGPBuffers(
     auto promise = NewPromise<TDBGRestoreResponse>();
     auto result = promise.GetFuture();
 
-    RestoredPBuffersPromise.GetFuture().Subscribe(
+    auto readyOrStopped =
+        WaitAny(RestoredPBuffersPromise.GetFuture(), StopRequested.GetFuture());
+    readyOrStopped.Subscribe(
         [weakSelf = weak_from_this(),
          promise = std::move(promise),
          threadChecker = ExecutorThreadChecker.CreateDelegate(),
@@ -1339,6 +1343,11 @@ NThreading::TFuture<TDBGRestoreResponse> TDirectBlockGroup::RestoreDBGPBuffers(
             Y_ABORT_UNLESS(threadChecker.Check());
 
             if (auto self = weakSelf.lock()) {
+                if (self->Stopping) {
+                    promise.SetValue(TDBGRestoreResponse{
+                        .Error = MakeError(E_CANCELLED, "DBG stopped")});
+                    return;
+                }
                 self->DoRestore(std::move(promise), vChunkIndex);
             } else {
                 promise.SetValue(TDBGRestoreResponse{
@@ -1357,7 +1366,8 @@ NThreading::TFuture<TListPBufferResponse> TDirectBlockGroup::ListPBuffers(
     if (Stopping || hostIndex >= Connections.GetSlotCount() ||
         Connections.IsSlotDead(hostIndex))
     {
-        return MakeFuture(TListPBufferResponse{.Error = MakeError(E_CANCELLED)});
+        return MakeFuture(
+            TListPBufferResponse{.Error = MakeError(E_CANCELLED)});
     }
 
     // A replayed AddHost can reallocate the slot vector while we yield.
@@ -1367,7 +1377,8 @@ NThreading::TFuture<TListPBufferResponse> TDirectBlockGroup::ListPBuffers(
         return MakeFuture(TListPBufferResponse{.Error = connectError});
     }
     if (Stopping || Connections.IsSlotDead(hostIndex)) {
-        return MakeFuture(TListPBufferResponse{.Error = MakeError(E_CANCELLED)});
+        return MakeFuture(
+            TListPBufferResponse{.Error = MakeError(E_CANCELLED)});
     }
 
     auto promise = NewPromise<TListPBufferResponse>();
@@ -1407,7 +1418,8 @@ NThreading::TFuture<TListPBufferResponse> TDirectBlockGroup::ListPBuffers(
                     const auto& record = f.GetValue();
                     if (auto self = weakSelf.lock()) {
                         self->PendingLists.erase(hostIndex);
-                        using TStatus = NKikimrBlobStorage::NDDisk::TReplyStatus;
+                        using TStatus =
+                            NKikimrBlobStorage::NDDisk::TReplyStatus;
                         if (record.GetStatus() == TStatus::SESSION_MISMATCH) {
                             // A restarted PBuffer forgot the old registration.
                             // Connect with the original tablet credentials.
@@ -1424,7 +1436,8 @@ NThreading::TFuture<TListPBufferResponse> TDirectBlockGroup::ListPBuffers(
                             self->HandleBlockedGeneration(hostIndex, "List");
                         }
                     }
-                    promise.SetValue(MakeListPBufferResponse(record, blockSize));
+                    promise.SetValue(
+                        MakeListPBufferResponse(record, blockSize));
                 });
         });
 
