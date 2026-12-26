@@ -396,9 +396,7 @@ namespace NKikimr::NBsController {
                     pile.SetGroupGeneration(referenced->Generation);
                 }
                 if (StorageConfig) {
-                    auto *bridge = group->BridgeGroupInfo->MutableBridgeGroupState();
-                    bridge->SetClusterStateGeneration(Max(bridge->GetClusterStateGeneration(),
-                        StorageConfig->GetClusterState().GetGeneration()));
+                    FenceBridgeGroup(*group->BridgeGroupInfo->MutableBridgeGroupState(), StorageConfig->GetClusterState());
                 }
             }
 
