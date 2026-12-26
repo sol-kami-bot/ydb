@@ -1054,14 +1054,14 @@ Y_UNIT_TEST_SUITE(TDirtyMapTest)
         }
 
         // Lock pbuffer
-        dirtyMap.LockPBuffer(123);
+        dirtyMap.LockPBuffer(MakeKey(123));
 
         // Erase hints should not be generated when PBuffer is locked.
         auto eraseHints = dirtyMap.MakeEraseHint(1);
         UNIT_ASSERT_EQUAL(true, eraseHints.Empty());
 
         // UnLock pbuffer
-        dirtyMap.UnlockPBuffer(123);
+        dirtyMap.UnlockPBuffer(MakeKey(123));
 
         // Erase hints should be generated when PBuffer is unlocked.
         eraseHints = dirtyMap.MakeEraseHint(1);
