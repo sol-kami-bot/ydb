@@ -323,7 +323,7 @@ Y_UNIT_TEST_SUITE(BridgeBlockQuorum) {
         test.CheckCompletion(true);
     }
 
-    Y_UNIT_TEST(AlreadyWaitsForItsOwnBlockLsn) {
+    static void CheckAlreadyWaitsForItsOwnBlockLsn(ui32 generation) {
         TBlockSyncTest test;
         auto& runtime = test.Env.Runtime;
         auto filter = std::move(runtime->FilterFunction);
@@ -338,8 +338,14 @@ Y_UNIT_TEST_SUITE(BridgeBlockQuorum) {
             if (ev->GetTypeRewrite() == TEvBlobStorage::EvLog &&
                     ev->Get<NPDisk::TEvLog>()->Signature.GetUnmasked() == TLogSignature::SignatureBlock &&
                     nodeId == test.Target->GetActorId(0).NodeId()) {
-                skeleton = ev->Sender;
-                lsns.push_back(ev->Get<NPDisk::TEvLog>()->Lsn);
+                // The recovery log writer forwards the same log to PDisk.
+                const ui64 lsn = ev->Get<NPDisk::TEvLog>()->Lsn;
+                if (!skeleton) {
+                    skeleton = ev->Sender;
+                }
+                if (ev->Sender == skeleton && (lsns.empty() || lsns.back() != lsn)) {
+                    lsns.push_back(lsn);
+                }
             }
             if (skeleton && ev->GetRecipientRewrite() == skeleton) {
                 if (ev->GetTypeRewrite() == TEvBlobStorage::EvLogResult) {
@@ -360,19 +366,21 @@ Y_UNIT_TEST_SUITE(BridgeBlockQuorum) {
             }
             return filter(nodeId, ev);
         };
-        auto send = [&](ui64 tablet) {
-            runtime->Send(new IEventHandle(test.BlockQueue, test.Edge, new TEvBlobStorage::TEvVBlock(
-                tablet, Generation, test.Target->GetVDiskId(0), TInstant::Max())), test.Edge.NodeId());
+        auto send = [&](ui64 tablet, ui64 issuerGuid) {
+            auto request = std::make_unique<TEvBlobStorage::TEvVBlock>(
+                tablet, generation, test.Target->GetVDiskId(0), TInstant::Max());
+            request->Record.SetIssuerGuid(issuerGuid);
+            runtime->Send(new IEventHandle(test.BlockQueue, test.Edge, request.release()), test.Edge.NodeId());
         };
 
         // Capture each confirmation separately before issuing the duplicate.
-        send(TabletId + 1);
+        send(TabletId + 1, 1);
         test.Wait([&] { return lsns.size() == 1 && receivedThrough >= lsns[0]; });
         auto first = std::exchange(held, {});
-        send(TabletId);
+        send(TabletId, 2);
         test.Wait([&] { return lsns.size() == 2 && receivedThrough >= lsns[1]; });
         UNIT_ASSERT(lsns[0] < lsns[1]);
-        send(TabletId);
+        send(TabletId, 3);
         test.Wait([&] { return requests == 2; }); // The first log identified the skeleton.
         UNIT_ASSERT(replies.empty());
 
@@ -388,6 +396,14 @@ Y_UNIT_TEST_SUITE(BridgeBlockQuorum) {
         UNIT_ASSERT_VALUES_EQUAL(std::count(replies.begin(), replies.end(), NKikimrProto::ALREADY), 1);
         UNIT_ASSERT_VALUES_EQUAL(std::count(replies.begin(), replies.end(), NKikimrProto::OK), 2);
         runtime->FilterFunction = std::move(filter);
+    }
+
+    Y_UNIT_TEST(AlreadyWaitsForItsOwnBlockLsn) {
+        CheckAlreadyWaitsForItsOwnBlockLsn(Generation);
+    }
+
+    Y_UNIT_TEST(AlreadyWaitsForItsOwnBlockLsnAtGenerationZero) {
+        CheckAlreadyWaitsForItsOwnBlockLsn(0);
     }
 
     Y_UNIT_TEST(EqualMinorityBlocksFenceOldWritesOnBothGroups) {
