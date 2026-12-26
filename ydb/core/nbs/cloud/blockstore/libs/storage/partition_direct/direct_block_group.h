@@ -87,8 +87,8 @@ struct TListPBufferResponse
 
 struct TAggregatedListPBufferResponse
 {
-    NProto::TError Error;
-    TMap<THostIndex, TListPBufferMetaVector> Meta;
+    TMap<THostIndex, TListPBufferMetaVector> ListOk;
+    THostMask ListFailed;
 };
 
 struct TDBGDumpResponse
