@@ -54,8 +54,12 @@ NProto::TError MakeDirectBlockGroupDestroyedError()
     return MakeError(E_REJECTED, "TDirectBlockGroup destroyed");
 }
 
-NProto::TError MakeSessionError(ui32 nodeId, THostIndex host)
+NProto::TError
+MakeSessionError(ui32 nodeId, THostIndex host, const NProto::TError& reason)
 {
+    if (reason.GetCode() == E_CANCELLED) {
+        return reason;
+    }
     TStringBuilder result;
     result << "DDisk " << PrintHostAndNodeId(host, nodeId)
            << " session is not established";
@@ -139,7 +143,7 @@ CreateWaitSessionCbForSyncWithPBuffer(
         if (HasError(f.GetValue())) {
             for (size_t i = 0; i < segments.size(); ++i) {
                 flushResponse.Errors.push_back(
-                    MakeSessionError(nodeId, ddiskHostIndex));
+                    MakeSessionError(nodeId, ddiskHostIndex, f.GetValue()));
             }
             promise.SetValue(std::move(flushResponse));
             return;
@@ -385,6 +389,7 @@ NThreading::TFuture<void> TDirectBlockGroup::Stop()
             self->StopRequested.TrySetValue();
             const auto error = MakeError(E_CANCELLED, "DBG stopped");
             for (size_t i = 0; i < self->Connections.GetSlotCount(); ++i) {
+                self->Connections.GetDDisk(i).ConnectPromise.TrySetValue(error);
                 self->Connections.GetPBuffer(i).ConnectPromise.TrySetValue(
                     error);
             }
@@ -459,7 +464,8 @@ TDirectBlockGroup::ReadBlocksFromDDisk(
         {
             if (HasError(f.GetValue())) {
                 promise.SetValue(TDBGReadBlocksResponse{
-                    .Error = MakeSessionError(nodeId, hostIndex)});
+                    .Error =
+                        MakeSessionError(nodeId, hostIndex, f.GetValue())});
                 return;
             }
 
@@ -662,7 +668,8 @@ TDirectBlockGroup::WriteBlocksToDDisk(
         {
             if (HasError(f.GetValue())) {
                 promise.SetValue(TDBGWriteBlocksResponse{
-                    .Error = MakeSessionError(nodeId, hostIndex)});
+                    .Error =
+                        MakeSessionError(nodeId, hostIndex, f.GetValue())});
                 return;
             }
             if (auto self = weakSelf.lock()) {
@@ -1982,7 +1989,8 @@ void TDirectBlockGroup::MarkSlotDead(
     Connections.MarkSlotDead(slot, dbgConnectionsConfigGeneration);
     Oracle.OnHostRemoved(slot);
     // A persisted removal may finish during the initial connect or List.
-    auto error = MakeError(E_CANCELLED, "PBuffer removed");
+    auto error = MakeError(E_CANCELLED, "DBG slot removed");
+    Connections.GetDDisk(slot).ConnectPromise.TrySetValue(error);
     Connections.GetPBuffer(slot).ConnectPromise.TrySetValue(error);
     if (auto it = PendingLists.find(slot); it != PendingLists.end()) {
         auto promise = std::move(it->second);

@@ -157,6 +157,67 @@ Y_UNIT_TEST_SUITE(TICStorageTransportRegistrationTest)
         }
     }
 
+    Y_UNIT_TEST(ListUndeliveredWithLiveSession)
+    {
+        TRegistrationFixture fixture;
+        fixture.IssueToken();
+        fixture.Complete(TStatus::OK, TStatus::OK);
+        auto& runtime = fixture.Runtime;
+        auto request =
+            std::make_unique<TEvTransportPrivate::TEvListPBufferEntries>(
+                fixture.Service,
+                NDDisk::TQueryCredentials::ToPersistentBuffer(
+                    fixture.Future.GetValue().GetConnectionToken()));
+        auto future = request->Promise.GetFuture();
+        runtime.Send(
+            new IEventHandle(
+                fixture.Transport,
+                fixture.Peer,
+                request.release()),
+            1);
+        auto list =
+            runtime.WaitForEdgeActorEvent<NDDisk::TEvListPersistentBuffer>(
+                fixture.Peer,
+                false);
+        UNIT_ASSERT(list->Flags & IEventHandle::FlagTrackDelivery);
+        runtime.Send(
+            new IEventHandle(
+                fixture.Transport,
+                fixture.Peer,
+                new TEvents::TEvUndelivered(
+                    NDDisk::TEvListPersistentBuffer::EventType,
+                    TEvents::TEvUndelivered::ReasonActorUnknown),
+                0,
+                list->Cookie),
+            1);
+        runtime.Sim([&] { return !future.HasValue(); });
+        UNIT_ASSERT(future.GetValue().GetStatus() == TStatus::ERROR);
+    }
+
+    Y_UNIT_TEST(RegistrationUndeliveredWithLiveSession)
+    {
+        TRegistrationFixture fixture;
+        fixture.IssueToken();
+        auto& runtime = fixture.Runtime;
+        auto registration =
+            runtime.WaitForEdgeActorEvent<NDDisk::TEvRegisterPersistentBuffer>(
+                fixture.Peer,
+                false);
+        UNIT_ASSERT(registration->Flags & IEventHandle::FlagTrackDelivery);
+        runtime.Send(
+            new IEventHandle(
+                fixture.Transport,
+                fixture.Peer,
+                new TEvents::TEvUndelivered(
+                    NDDisk::TEvRegisterPersistentBuffer::EventType,
+                    TEvents::TEvUndelivered::ReasonActorUnknown),
+                0,
+                registration->Cookie),
+            1);
+        runtime.Sim([&] { return !fixture.Future.HasValue(); });
+        UNIT_ASSERT(fixture.Future.GetValue().GetStatus() == TStatus::ERROR);
+    }
+
     Y_UNIT_TEST(PropagatesTokenFailure)
     {
         TRegistrationFixture fixture;

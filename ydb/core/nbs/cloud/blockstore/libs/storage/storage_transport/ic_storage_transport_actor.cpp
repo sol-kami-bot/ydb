@@ -225,42 +225,45 @@ void TICStorageTransportActor::HandleConnect(
 
     const auto& request = *it->second;
 
-    SendWithUndeliveryTracking(
-        ctx,
+    // IC strips FlagForwardOnNondelivery. Track each recovery request even
+    // when the remote service disappears without dropping the session.
+    ctx.Send(
         request.ServiceId,
         std::make_unique<NDDisk::TEvConnect>(request.Credentials),
-        requestId,
-        NWilson::TTraceId(),
-        ESubscribeOnSession::Yes);
+        IEventHandle::FlagTrackDelivery | IEventHandle::FlagSubscribeOnSession,
+        requestId);
 }
 
-void TICStorageTransportActor::HandleConnectUndelivery(
-    const NKikimr::NDDisk::TEvConnect::TPtr& ev,
-    const NActors::TActorContext& ctx)
+void TICStorageTransportActor::HandleRecoveryUndelivered(
+    const TEvents::TEvUndelivered::TPtr& ev,
+    const TActorContext& ctx)
 {
-    const ui64 requestId = ev->Cookie;
-
-    LOG_WARN(
-        ctx,
-        NKikimrServices::NBS_PARTITION,
-        "%s Received NDDisk::TEvConnect undelivery with requestId# %lu",
-        LogTitle.GetWithTime().c_str(),
-        requestId);
-
-    if (auto* r = ConnectRequests.FindPtr(requestId)) {
-        auto& request = **r;
-        auto result = NKikimrBlobStorage::NDDisk::TEvConnectResult();
-        SetUndeliveryError(result);
-        request.ConnectPromise.SetValue(std::move(result));
-        ConnectRequests.erase(requestId);
-    } else {
-        // That means that request is already completed
-        LOG_WARN(
-            ctx,
-            NKikimrServices::NBS_PARTITION,
-            "%s ConnectEvent with requestId# %lu not found",
-            LogTitle.GetWithTime().c_str(),
-            requestId);
+    Y_UNUSED(ctx);
+    const auto id = ev->Cookie;
+    switch (ev->Get()->SourceType) {
+        case NDDisk::TEvListPersistentBuffer::EventType:
+            if (auto* r = ListPBufferEntriesRequests.FindPtr(id)) {
+                NKikimrBlobStorage::NDDisk::TEvListPersistentBufferResult
+                    result;
+                SetUndeliveryError(result);
+                (*r)->Promise.SetValue(std::move(result));
+                ListPBufferEntriesRequests.erase(id);
+                return;
+            }
+            // A registration probe uses the Connect cookie.
+            [[fallthrough]];
+        case NDDisk::TEvConnect::EventType:
+        case NDDisk::TEvGetPersistentBufferRegistrationToken::EventType:
+        case NDDisk::TEvRegisterPersistentBuffer::EventType:
+            if (auto* r = ConnectRequests.FindPtr(id)) {
+                NKikimrBlobStorage::NDDisk::TEvConnectResult result;
+                SetUndeliveryError(result);
+                (*r)->ConnectPromise.SetValue(std::move(result));
+                ConnectRequests.erase(id);
+            }
+            return;
+        default:
+            return;
     }
 }
 
@@ -342,33 +345,6 @@ void TICStorageTransportActor::HandleGetPersistentBufferRegistrationTokenResult(
     }
 }
 
-void TICStorageTransportActor::
-    HandleGetPersistentBufferRegistrationTokenUndelivery(
-        const NDDisk::TEvGetPersistentBufferRegistrationToken::TPtr& ev,
-        const TActorContext& ctx)
-{
-    Y_UNUSED(ctx);
-    NKikimrBlobStorage::NDDisk::TEvConnectResult result;
-    SetUndeliveryError(result);
-    CompletePBufferConnection(
-        ev->Cookie,
-        result.GetStatus(),
-        result.GetErrorReason());
-}
-
-void TICStorageTransportActor::HandleRegisterPersistentBufferUndelivery(
-    const NDDisk::TEvRegisterPersistentBuffer::TPtr& ev,
-    const TActorContext& ctx)
-{
-    Y_UNUSED(ctx);
-    NKikimrBlobStorage::NDDisk::TEvConnectResult result;
-    SetUndeliveryError(result);
-    CompletePBufferConnection(
-        ev->Cookie,
-        result.GetStatus(),
-        result.GetErrorReason());
-}
-
 void TICStorageTransportActor::SendPBufferRegistration(
     ui64 requestId,
     const TActorContext& ctx)
@@ -381,26 +357,22 @@ void TICStorageTransportActor::SendPBufferRegistration(
         credentials.ConnectionToken.emplace(
             request.ConnectionResult.GetConnectionToken());
         if (!request.RegistrationToken) {
-            SendWithUndeliveryTracking(
-                ctx,
+            ctx.Send(
                 request.ServiceId,
                 std::make_unique<
                     NDDisk::TEvGetPersistentBufferRegistrationToken>(
                     credentials),
-                requestId,
-                NWilson::TTraceId(),
-                ESubscribeOnSession::No);
+                IEventHandle::FlagTrackDelivery,
+                requestId);
             return;
         }
-        SendWithUndeliveryTracking(
-            ctx,
+        ctx.Send(
             request.ServiceId,
             std::make_unique<NDDisk::TEvRegisterPersistentBuffer>(
                 credentials,
                 request.RegistrationToken),
-            requestId,
-            NWilson::TTraceId(),
-            ESubscribeOnSession::No);
+            IEventHandle::FlagTrackDelivery,
+            requestId);
     }
 }
 
@@ -449,13 +421,11 @@ void TICStorageTransportActor::HandleRegisterPersistentBufferResult(
     // A duplicate registration is rejected. Verify that the existing
     // registration is still served before publishing the connected session to
     // the partition.
-    SendWithUndeliveryTracking(
-        ctx,
+    ctx.Send(
         request.ServiceId,
         std::make_unique<NDDisk::TEvListPersistentBuffer>(credentials),
-        ev->Cookie,
-        NWilson::TTraceId(),
-        ESubscribeOnSession::No);
+        IEventHandle::FlagTrackDelivery,
+        ev->Cookie);
 }
 
 void TICStorageTransportActor::HandleWritePersistentBuffer(
@@ -1380,54 +1350,11 @@ void TICStorageTransportActor::HandleListPersistentBuffer(
     // A retry can use a different IC session from the original Connect.
     // Track it even if no new token was required after the disconnect.
     ICSubscribedNodes.try_emplace(msg->ServiceId.NodeId());
-    SendWithUndeliveryTracking(
-        ctx,
+    ctx.Send(
         msg->ServiceId,
         std::move(request),
-        requestId,
-        NWilson::TTraceId(),
-        ESubscribeOnSession::Yes);
-}
-
-void TICStorageTransportActor::HandleListPersistentBufferUndelivery(
-    const NKikimr::NDDisk::TEvListPersistentBuffer::TPtr& ev,
-    const NActors::TActorContext& ctx)
-{
-    const ui64 requestId = ev->Cookie;
-    if (ConnectRequests.contains(requestId)) {
-        NKikimrBlobStorage::NDDisk::TEvConnectResult result;
-        SetUndeliveryError(result);
-        CompletePBufferConnection(
-            requestId,
-            result.GetStatus(),
-            result.GetErrorReason());
-        return;
-    }
-
-    LOG_WARN(
-        ctx,
-        NKikimrServices::NBS_PARTITION,
-        "%s Received NDDisk::TEvListPersistentBuffer undelivery with "
-        "requestId# %lu",
-        LogTitle.GetWithTime().c_str(),
+        IEventHandle::FlagTrackDelivery | IEventHandle::FlagSubscribeOnSession,
         requestId);
-
-    if (auto* r = ListPBufferEntriesRequests.FindPtr(requestId)) {
-        auto& request = **r;
-        auto result =
-            NKikimrBlobStorage::NDDisk::TEvListPersistentBufferResult();
-        SetUndeliveryError(result);
-        request.Promise.SetValue(std::move(result));
-        ListPBufferEntriesRequests.erase(requestId);
-    } else {
-        // That means that request is already completed
-        LOG_ERROR(
-            ctx,
-            NKikimrServices::NBS_PARTITION,
-            "%s ListPBufferEntries with requestId# %lu not found",
-            LogTitle.GetWithTime().c_str(),
-            requestId);
-    }
 }
 
 void TICStorageTransportActor::HandleListPersistentBufferResult(
@@ -1705,21 +1632,15 @@ STFUNC(TICStorageTransportActor::StateWork)
         cFunc(TEvents::TEvPoison::EventType, PassAway);
 
         HFunc(TEvTransportPrivate::TEvConnect, HandleConnect);
-        HFunc(NDDisk::TEvConnect, HandleConnectUndelivery);
+        HFunc(TEvents::TEvUndelivered, HandleRecoveryUndelivered);
         HFunc(NDDisk::TEvConnectResult, HandleConnectResult);
         HFunc(TEvents::TEvWakeup, HandleRegistrationRetry);
         HFunc(
             NDDisk::TEvGetPersistentBufferRegistrationTokenResult,
             HandleGetPersistentBufferRegistrationTokenResult);
         HFunc(
-            NDDisk::TEvGetPersistentBufferRegistrationToken,
-            HandleGetPersistentBufferRegistrationTokenUndelivery);
-        HFunc(
             NDDisk::TEvRegisterPersistentBufferResult,
             HandleRegisterPersistentBufferResult);
-        HFunc(
-            NDDisk::TEvRegisterPersistentBuffer,
-            HandleRegisterPersistentBufferUndelivery);
 
         HFunc(
             TEvTransportPrivate::TEvWriteToPBuffer,
@@ -1788,9 +1709,6 @@ STFUNC(TICStorageTransportActor::StateWork)
         HFunc(
             TEvTransportPrivate::TEvListPBufferEntries,
             HandleListPersistentBuffer);
-        HFunc(
-            NKikimr::NDDisk::TEvListPersistentBuffer,
-            HandleListPersistentBufferUndelivery);
         HFunc(
             NKikimr::NDDisk::TEvListPersistentBufferResult,
             HandleListPersistentBufferResult);

@@ -300,6 +300,46 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
         UNIT_ASSERT(response.Meta.front().PBufferKey == key);
     }
 
+    Y_UNIT_TEST_F(ShouldCancelDDiskWaiterOnStop, TDBGFixture)
+    {
+        auto executor = MakeExecutor();
+        auto transport = std::make_shared<TStorageTransportMock>();
+
+        const auto& ddisks = transport->GetDDiskIds();
+        // DDisk[0] stays pending; hosts 1..4 connect immediately -> quorum 4/5.
+        auto late =
+            transport->SetPendingConnect(EConnectionType::DDisk, ddisks[0]);
+
+        auto dbg = MakeDirectBlockGroup(executor, transport);
+        auto initialReady = RunAndGetInitialReady(dbg);
+        WaitReady(executor, initialReady);
+
+        const auto range = TBlockRange16::WithLength(0, 1);
+        TString buffer(DefaultBlockSize, 'r');
+
+        // The read on host 0 suspends inside ReadBlocksFromDDisk.
+        auto pendingRead = RunOnExecutor(
+            executor,
+            [&]
+            {
+                return dbg->ReadBlocksFromDDisk(
+                    0,
+                    0,
+                    range,
+                    MakeSgList(buffer),
+                    CreateTraceId());
+            });
+        auto inFlightRead = WaitFuture(executor, pendingRead, WaitTimeout);
+        DoAllExecutorAndRuntimeWork(executor);
+        UNIT_ASSERT(!inFlightRead.HasValue());
+
+        WaitReady(executor, dbg->Stop(), WaitTimeout);
+        auto response = WaitFuture(executor, inFlightRead, WaitTimeout);
+        UNIT_ASSERT_VALUES_EQUAL(E_CANCELLED, response.Error.GetCode());
+        late.SetValue(TStorageTransportMock::MakeConnectResult());
+        DoAllExecutorAndRuntimeWork(executor);
+    }
+
     Y_UNIT_TEST_F(ShouldIgnoreLateListAfterServiceStop, TDBGFixture)
     {
         auto executor = MakeExecutor();
