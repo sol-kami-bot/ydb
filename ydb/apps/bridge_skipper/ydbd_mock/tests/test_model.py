@@ -99,6 +99,8 @@ class JsonTest(unittest.TestCase):
         state.validate(2)
         self.assertEqual(state.stored(1), Stored.HOT_STANDBY)
         self.assertEqual(state.to_json(), data)
+        del data["hot_standby_enabled"]
+        self.assertTrue(ClusterState.from_json(data).hot_standby_enabled)
         self.assertEqual(model.public_name(model.public_state(state, 1)), "HOT_STANDBY")
         self.assertEqual(model.required_set(state), [0])
         self.assertEqual(model.push_targets(state, state), [1])
@@ -123,6 +125,22 @@ class JsonTest(unittest.TestCase):
         back = ClusterState.from_json({"per_pile": [3, 3], "primary": 0, "promoted": 0, "generation": 1})
         self.assertEqual(back.sync, {})
         self.assertEqual(back.quorum_piles_last, [])
+        self.assertIs(back.hot_standby_enabled, False)
+        self.assertIs(back.bridged, True)
+        self.assertIs(back.self_management, True)
+        self.assertIs(back.conversion_in_progress, False)
+
+    def test_explicit_flags(self):
+        state = st([S, S], bridged=False, self_management=False, conversion_in_progress=True)
+        self.assertEqual(ClusterState.from_json(state.to_json()), state)
+
+    def test_reject_non_boolean_flags(self):
+        data = st([S, S]).to_json()
+        for field in ("hot_standby_enabled", "bridged", "self_management", "conversion_in_progress"):
+            for value in ("false", 0, 1, None, [], {}):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(ValueError, field):
+                        ClusterState.from_json({**data, field: value})
 
     def test_copy_is_deep(self):
         s = st([S, S], sync={1: 2}, quorum_piles_last=["x"])

@@ -154,6 +154,12 @@ class ClusterState:
 
     @staticmethod
     def from_json(data: dict) -> "ClusterState":
+        def flag(name: str, default: bool) -> bool:
+            value = data.get(name, default)
+            if not isinstance(value, bool):
+                raise ValueError(f"{name} must be a boolean")
+            return value
+
         return ClusterState(
             per_pile=[Stored(x) for x in data["per_pile"]],
             primary=int(data["primary"]),
@@ -162,12 +168,12 @@ class ClusterState:
             quorum_piles_last=list(data.get("quorum_piles_last", [])),
             sync={int(k): int(v) for k, v in data.get("sync", {}).items()},
             revision=int(data.get("revision", data["generation"])),
-            hot_standby_enabled=bool(data.get("hot_standby_enabled")) or Stored.HOT_STANDBY in data["per_pile"],
-            bridged=bool(data.get("bridged", True)),
-            self_management=bool(data.get("self_management", True)),
+            hot_standby_enabled=flag("hot_standby_enabled", False) or Stored.HOT_STANDBY in data["per_pile"],
+            bridged=flag("bridged", True),
+            self_management=flag("self_management", True),
             configured_piles=copy.deepcopy(data.get("configured_piles")),
             registry=copy.deepcopy(data.get("registry")),
-            conversion_in_progress=bool(data.get("conversion_in_progress", False)),
+            conversion_in_progress=flag("conversion_in_progress", False),
             pending_pile_operation=copy.deepcopy(data.get("pending_pile_operation")),
         )
 
