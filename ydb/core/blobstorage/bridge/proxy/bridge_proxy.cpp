@@ -715,7 +715,12 @@ namespace NKikimr {
 
             std::unique_ptr<IEventBase> ProcessResponse(TThis& /*self*/, std::unique_ptr<TEvBlobStorage::TEvCheckIntegrityResult> ev,
                     const TBridgeInfo::TPile& pile, TRequestPayload& /*payload*/) {
+                const auto& request = static_cast<const TEvBlobStorage::TEvCheckIntegrity&>(*OriginalRequest);
                 if (ev->Status != NKikimrProto::OK) {
+                    ev->Id = request.Id;
+                    ev->ExecutionRelay = request.ExecutionRelay;
+                    ev->PlacementStatus = TEvBlobStorage::TEvCheckIntegrityResult::PS_UNKNOWN;
+                    ev->DataStatus = TEvBlobStorage::TEvCheckIntegrityResult::DS_UNKNOWN;
                     ev->ErrorReason = TStringBuilder() << "BridgePileId# " << pile.BridgePileId << " " << ev->ErrorReason;
                     return ev;
                 }
@@ -724,8 +729,8 @@ namespace NKikimr {
                 if (ResponsesPending) {
                     return nullptr;
                 }
-                const auto& request = static_cast<TEvBlobStorage::TEvCheckIntegrity&>(*OriginalRequest);
                 auto result = std::make_unique<TEvBlobStorage::TEvCheckIntegrityResult>(NKikimrProto::OK);
+                result->ExecutionRelay = request.ExecutionRelay;
                 result->Id = request.Id;
                 // The legacy field describes the first pile; diagnostics identify each pile's actual erasure scheme.
                 result->Erasure = responses.begin()->second->Erasure;

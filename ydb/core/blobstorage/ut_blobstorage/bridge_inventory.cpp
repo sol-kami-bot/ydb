@@ -81,9 +81,12 @@ namespace {
             }
             return true;
         };
+        const auto relay = std::make_shared<TEvBlobStorage::TExecutionRelay>();
         env.Runtime->WrapInActorContext(edge, [&] {
-            SendToBSProxy(edge, groupId, new TEvBlobStorage::TEvCheckIntegrity(id, TInstant::Max(),
-                NKikimrBlobStorage::FastRead, healthyFirst));
+            auto request = std::make_unique<TEvBlobStorage::TEvCheckIntegrity>(id, TInstant::Max(),
+                NKikimrBlobStorage::FastRead, healthyFirst);
+            request->ExecutionRelay = relay;
+            SendToBSProxy(edge, groupId, request.release());
         });
         env.Sim(TDuration::Seconds(1));
         UNIT_ASSERT(requests[0] && requests[1]);
@@ -91,7 +94,9 @@ namespace {
         auto respond = [&](ui32 pile) {
             auto reply = std::make_unique<TResult>(pile && condition == ECondition::Error
                 ? NKikimrProto::ERROR : NKikimrProto::OK);
-            reply->Id = id;
+            if (reply->Status == NKikimrProto::OK) {
+                reply->Id = id;
+            }
             reply->Erasure = pile ? TBlobStorageGroupType::ErasureMirror3dc : TBlobStorageGroupType::Erasure4Plus2Block;
             reply->DataInfo = pile ? "second copy diagnostics" : "first copy diagnostics";
             if (pile) {
@@ -115,8 +120,11 @@ namespace {
         UNIT_ASSERT(result);
         const auto *response = result->Get<TResult>();
         UNIT_ASSERT_VALUES_EQUAL(response->Id, id);
+        UNIT_ASSERT(response->ExecutionRelay == relay);
         if (condition == ECondition::Error) {
             UNIT_ASSERT_VALUES_EQUAL(response->Status, NKikimrProto::ERROR);
+            UNIT_ASSERT(response->PlacementStatus == TResult::PS_UNKNOWN);
+            UNIT_ASSERT(response->DataStatus == TResult::DS_UNKNOWN);
             UNIT_ASSERT_STRING_CONTAINS(response->ErrorReason, "check failed");
             UNIT_ASSERT_STRING_CONTAINS(response->ErrorReason, "BridgePileId#");
         } else {
@@ -136,6 +144,19 @@ namespace {
 }
 
 Y_UNIT_TEST_SUITE(BridgeCheckIntegrity) {
+    Y_UNIT_TEST(DirectErrorPreservesRequestContext) {
+        using TResult = TEvBlobStorage::TEvCheckIntegrityResult;
+        const TLogoBlobID id(100500, 1, 1, 0, 100, 0);
+        TEvBlobStorage::TEvCheckIntegrity request(id, TInstant::Max(), NKikimrBlobStorage::FastRead, false);
+        const auto relay = std::make_shared<TEvBlobStorage::TExecutionRelay>();
+        request.ExecutionRelay = relay;
+        auto result = request.MakeErrorResponse(NKikimrProto::ERROR, "timeout", TGroupId::FromValue(1));
+        UNIT_ASSERT_VALUES_EQUAL(result->Id, id);
+        UNIT_ASSERT(result->ExecutionRelay == relay);
+        UNIT_ASSERT(result->PlacementStatus == TResult::PS_UNKNOWN);
+        UNIT_ASSERT(result->DataStatus == TResult::DS_UNKNOWN);
+    }
+
     Y_UNIT_TEST_TWIN(HealthyCopies, healthyFirst) { CheckAllCopies(ECondition::Healthy, healthyFirst); }
     Y_UNIT_TEST_TWIN(MissingCopy, healthyFirst) { CheckAllCopies(ECondition::Missing, healthyFirst); }
     Y_UNIT_TEST_TWIN(CorruptCopy, healthyFirst) { CheckAllCopies(ECondition::Corrupt, healthyFirst); }
