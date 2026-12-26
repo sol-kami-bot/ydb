@@ -44,6 +44,10 @@ Y_UNIT_TEST_SUITE(BridgeGet) {
         }};
         auto& runtime = env.Runtime;
         env.Sim(TDuration::Seconds(30));
+        env.CreatePool();
+        const auto groups = env.GetGroups();
+        UNIT_ASSERT_VALUES_EQUAL(groups.size(), 1);
+        const auto dynamicId = groups.front();
         const auto deadline = runtime->GetClock() + TDuration::Minutes(5);
         auto invoke = [&](auto fill) {
             const auto edge = runtime->AllocateEdgeActor(1, __FILE__, __LINE__);
@@ -81,6 +85,10 @@ Y_UNIT_TEST_SUITE(BridgeGet) {
         EStep step = EStep::Report;
         bool sawFreshBlocks = false;
         std::optional<ui64> delayedCookie;
+        std::unique_ptr<IEventHandle> delayedDynamic;
+        ui32 dynamicNode = 0;
+        ui32 oldDynamicGeneration = 0;
+        bool sawFreshDynamic = false;
         runtime->FilterFunction = [&](ui32 node, std::unique_ptr<IEventHandle>& ev) {
             if (ev->GetTypeRewrite() == TInvoke::EventType) {
                 const auto& record = ev->Get<TInvoke>()->Record;
@@ -93,8 +101,8 @@ Y_UNIT_TEST_SUITE(BridgeGet) {
                     }
                     UNIT_ASSERT(update.GetGroupGeneration() > oldGeneration);
                     if (!held && !sawFreshBlocks) {
-                        UNIT_ASSERT_VALUES_EQUAL(update.GetBridgeGroupInfo().GetBridgeGroupState().GetPile(1).GetStage(),
-                            NKikimrBridge::TGroupState::WRITE_KEEP);
+                        const auto& state = update.GetBridgeGroupInfo().GetBridgeGroupState();
+                        UNIT_ASSERT(state.GetPile(1).GetStage() == NKikimrBridge::TGroupState::WRITE_KEEP);
                         if (step == EStep::Commit) {
                             delayedCookie = ev->Cookie;
                             heldGeneration = update.GetGroupGeneration();
@@ -106,9 +114,22 @@ Y_UNIT_TEST_SUITE(BridgeGet) {
                         sawFreshBlocks = true;
                     }
                 }
-            } else if (step == EStep::Report && !held && ev->GetTypeRewrite() == TReport::EventType) {
+            } else if (ev->GetTypeRewrite() == TReport::EventType) {
                 for (const auto& item : ev->Get<TReport>()->Record.GetSyncers()) {
-                    if (item.GetFinished() && !item.HasErrorReason()) {
+                    if (!item.GetFinished() || item.HasErrorReason()) {
+                        continue;
+                    }
+                    if (item.GetBridgeProxyGroupId() == dynamicId) {
+                        if (step == EStep::Report && !delayedDynamic) {
+                            oldDynamicGeneration = item.GetBridgeProxyGroupGeneration();
+                            dynamicNode = node;
+                            delayedDynamic = std::move(ev);
+                            return false;
+                        }
+                        if (step == EStep::Finish && item.GetBridgeProxyGroupGeneration() > oldDynamicGeneration) {
+                            sawFreshDynamic = true;
+                        }
+                    } else if (step == EStep::Report && !held) {
                         heldGeneration = item.GetBridgeProxyGroupGeneration();
                         heldNode = node;
                         held = std::move(ev);
@@ -120,14 +141,24 @@ Y_UNIT_TEST_SUITE(BridgeGet) {
         };
         change(TCluster::NOT_SYNCHRONIZED_1);
         for (auto next : {EStep::Commit, EStep::Finish}) {
-            runtime->Sim([&] { return !held && runtime->GetClock() < deadline; });
+            runtime->Sim([&] {
+                return (!held || (step == EStep::Report && !delayedDynamic)) && runtime->GetClock() < deadline;
+            });
             UNIT_ASSERT(held);
-            UNIT_ASSERT_VALUES_EQUAL(query().GetClusterState().GetPerPileState(1), TCluster::NOT_SYNCHRONIZED_2);
+            if (step == EStep::Report) {
+                UNIT_ASSERT(delayedDynamic);
+            }
+            UNIT_ASSERT(query().GetClusterState().GetPerPileState(1) == TCluster::NOT_SYNCHRONIZED_2);
             oldGeneration = heldGeneration;
             step = next;
             auto delayed = std::move(held);
             const auto node = heldNode;
             change(TCluster::NOT_SYNCHRONIZED_1);
+            if (delayedDynamic) {
+                runtime->Send(new IEventHandle(delayedDynamic->GetRecipientRewrite(), delayedDynamic->Sender,
+                    delayedDynamic->ReleaseBase().Release(), 0, delayedDynamic->Cookie), dynamicNode);
+                delayedDynamic.reset();
+            }
             runtime->Send(new IEventHandle(delayed->GetRecipientRewrite(), delayed->Sender,
                 delayed->ReleaseBase().Release(), 0, delayed->Cookie), node);
         }
@@ -137,6 +168,7 @@ Y_UNIT_TEST_SUITE(BridgeGet) {
         }
         runtime->FilterFunction = {};
         UNIT_ASSERT(sawFreshBlocks);
+        UNIT_ASSERT(sawFreshDynamic);
     }
 
     Y_UNIT_TEST(PartRestorationAcrossBridge) {

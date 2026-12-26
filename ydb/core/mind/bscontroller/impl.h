@@ -2081,7 +2081,8 @@ private:
 
     void Handle(TEvBlobStorage::TEvControllerUpdateSyncerState::TPtr ev);
 
-    void ApplyStaticGroupUpdateForSyncers(std::map<TGroupId, TStaticGroupInfo>& prevStaticGroups);
+    void ApplyGroupUpdateForSyncers(std::map<TGroupId, TStaticGroupInfo>& prevStaticGroups,
+        THashSet<TNodeId> nodesToUpdate);
 
     struct TBridgeSyncState {
         NKikimrBridge::TGroupState::EStage Stage;

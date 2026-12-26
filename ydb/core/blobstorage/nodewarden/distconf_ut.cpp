@@ -5419,8 +5419,8 @@ selector_config: []
         UNIT_ASSERT(details->GetPileSyncState(0).GetUnsyncedBSC());
         UNIT_ASSERT_VALUES_EQUAL(details->GetPileSyncState(0).GetBecameUnsyncedGeneration(), 8);
         UNIT_ASSERT_VALUES_EQUAL(proxy->GetGroupGeneration(), 2);
-        UNIT_ASSERT_VALUES_EQUAL(group->GetPile(0).GetStage(), TGroup::SYNCED);
-        UNIT_ASSERT_VALUES_EQUAL(group->GetPile(1).GetStage(), TGroup::BLOCKS);
+        UNIT_ASSERT(group->GetPile(0).GetStage() == TGroup::SYNCED);
+        UNIT_ASSERT(group->GetPile(1).GetStage() == TGroup::BLOCKS);
         UNIT_ASSERT_VALUES_EQUAL(ss->GetVDisks(0).GetVDiskID().GetGroupGeneration(), 2);
         UNIT_ASSERT_VALUES_EQUAL(donor->GetVDiskID().GetGroupGeneration(), 0);
         UNIT_ASSERT(!NStorage::ValidateConfig(config));
@@ -5429,11 +5429,11 @@ selector_config: []
         details->MutablePileSyncState(0)->SetUnsyncedBSC(false);
         group->MutablePile(1)->SetStage(TGroup::SYNCED);
         UNIT_ASSERT(!TKeeper::CheckSynchronizedPiles(&config));
-        UNIT_ASSERT_VALUES_EQUAL(cluster->GetPerPileState(1), TCluster::NOT_SYNCHRONIZED_1);
+        UNIT_ASSERT(cluster->GetPerPileState(1) == TCluster::NOT_SYNCHRONIZED_1);
         UNIT_ASSERT_VALUES_EQUAL(details->PileSyncStateSize(), 1);
         cluster->SetPerPileState(1, TCluster::NOT_SYNCHRONIZED_2);
         UNIT_ASSERT(!TKeeper::CheckSynchronizedPiles(&config));
-        UNIT_ASSERT_VALUES_EQUAL(cluster->GetPerPileState(1), TCluster::SYNCHRONIZED);
+        UNIT_ASSERT(cluster->GetPerPileState(1) == TCluster::SYNCHRONIZED);
         UNIT_ASSERT_VALUES_EQUAL(details->PileSyncStateSize(), 0);
     }
 

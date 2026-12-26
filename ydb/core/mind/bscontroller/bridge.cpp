@@ -304,6 +304,13 @@ void TBlobStorageController::ApplySyncerState(TNodeId nodeId, const NKikimrBlobS
             } else if (group->Generation < generation) { // NodeWarden has newer state of group?
                 Y_DEBUG_ABORT();
             } else if (group->BridgeGroupInfo && group->BridgeGroupInfo->HasBridgeGroupState()) {
+                // Reports from a previous assignment must not reinstate it during phase one.
+                const auto *target = FindGroup(targetGroupId);
+                if (!target || !target->BridgePileId || !BridgeInfo ||
+                        BridgeInfo->GetPile(target->BridgePileId)->State != NKikimrBridge::TClusterState::NOT_SYNCHRONIZED_2) {
+                    updateNodeWarden = true;
+                    continue;
+                }
                 correct = true;
                 bridgeGroupInfo.CopyFrom(*group->BridgeGroupInfo);
             } else { // not a bridged group
@@ -801,7 +808,8 @@ void TBlobStorageController::RenderBridge(IOutputStream& out) {
     }
 }
 
-void TBlobStorageController::ApplyStaticGroupUpdateForSyncers(std::map<TGroupId, TStaticGroupInfo>& prevStaticGroups) {
+void TBlobStorageController::ApplyGroupUpdateForSyncers(std::map<TGroupId, TStaticGroupInfo>& prevStaticGroups,
+        THashSet<TNodeId> nodesToUpdate) {
     // make a list of all currently unsynced groups
     THashSet<TGroupId> targetGroupsToDelete;
     for (const auto& [groupId, group] : prevStaticGroups) {
@@ -819,7 +827,6 @@ void TBlobStorageController::ApplyStaticGroupUpdateForSyncers(std::map<TGroupId,
     }
 
     // process fresh group list
-    THashSet<TNodeId> nodesToUpdate;
     for (const auto& group : StorageConfig->GetBlobStorageConfig().GetServiceSet().GetGroups()) {
         if (group.HasBridgeGroupState()) {
             const auto groupId = TGroupId::FromProto(&group, &NKikimrBlobStorage::TGroupInfo::GetGroupID);
