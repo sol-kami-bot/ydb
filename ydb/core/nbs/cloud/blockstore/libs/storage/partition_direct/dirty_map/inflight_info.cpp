@@ -273,9 +273,8 @@ THostMask TInflightInfo::GetEraseNeeded() const
 void TInflightInfo::RemoveHosts(THostMask removed)
 {
     const THostMask removedFromWrite = WriteRequested.LogicalAnd(removed);
-    if (removedFromWrite.Empty()) {
-        return;
-    }
+    // A handoff can flush to a DDisk that did not receive the write.
+    // Drop removed destinations from the flush masks in that case too.
 
     // Release byte counters for removed hosts that had writes.
     ApplyBytes(removedFromWrite, IReadyQueue::EPBufferCounter::Total, false);
@@ -341,7 +340,8 @@ void TInflightInfo::UnlockPBuffer()
         // A read can remove a queued retry, or a route can fail while
         // locked. Only requeue destinations that still need a request.
         if (State == EState::PBufferWritten ||
-            (State == EState::PBufferFlushing && FlushRequested != FlushDesired))
+            (State == EState::PBufferFlushing &&
+             FlushRequested != FlushDesired))
         {
             ReadyQueue->Register(Lsn, IReadyQueue::EQueueType::Flush);
         } else if (State == EState::PBufferFlushed) {

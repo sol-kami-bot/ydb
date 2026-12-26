@@ -571,15 +571,16 @@ void TVChunk::DoWriteBlocksLocal(std::shared_ptr<TWriteRequestBundle> bundle)
     writeExecutor->Run();
 }
 
-void TVChunk::DoFlush(bool force)
+void TVChunk::DoFlush(bool force, bool retryFailed)
 {
     Y_ABORT_UNLESS(ExecutorThreadChecker.Check());
     if (!BlocksDirtyMap.NeedFlush()) {
         return;
     }
 
-    auto flushBatch =
-        BlocksDirtyMap.MakeFlushHint(force ? 1 : SyncRequestsBatchSize);
+    auto flushBatch = BlocksDirtyMap.MakeFlushHint(
+        force ? 1 : SyncRequestsBatchSize,
+        retryFailed);
 
     LOG_DEBUG(
         *ActorSystem,
@@ -628,7 +629,6 @@ void TVChunk::OnFlushResponse(const TFlushRequestExecutor::TResponse& response)
         LogTitle.GetWithTime().c_str());
 
     --InflightFlushesCount;
-    FlushBatchFailed |= !response.FlushFailed.empty();
 
     BlocksDirtyMap.FlushFinished(
         response.Route,
@@ -647,20 +647,16 @@ void TVChunk::OnFlushResponse(const TFlushRequestExecutor::TResponse& response)
     DoErase(false, TBlocksDirtyMap::EEraseType::Standard);
     ScheduleCleaningUp();
 
-    if (InflightFlushesCount == 0) {
-        // Drain newly unblocked writes without waiting one timer tick per
-        // overlap. Leave failures to the normal retry path, and avoid
-        // recursively entering DoFlush on synchronous completions.
-        if (!FlushBatchFailed && BlocksDirtyMap.HasDeferredOverlap()) {
-            Executor->ExecuteSimple(
-                [weakSelf = weak_from_this()]()
-                {
-                    if (auto self = weakSelf.lock(); self && !self->Stopped) {
-                        self->DoFlush(true);
-                    }
-                });
-        }
-        FlushBatchFailed = false;
+    if (InflightFlushesCount == 0 && BlocksDirtyMap.HasDeferredOverlap()) {
+        // Queue a separate turn to avoid recursion on inline completions.
+        // An unrelated failed write must not stall a successful chain.
+        Executor->ExecuteSimple(
+            [weakSelf = weak_from_this()]()
+            {
+                if (auto self = weakSelf.lock(); self && !self->Stopped) {
+                    self->DoFlush(true, false);
+                }
+            });
     }
 }
 

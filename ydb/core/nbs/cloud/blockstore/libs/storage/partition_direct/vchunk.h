@@ -108,7 +108,7 @@ private:
     void OnReadBlocksResponse(const IReadRequestExecutor::TResponse& response);
 
     void DoWriteBlocksLocal(std::shared_ptr<TWriteRequestBundle> bundle);
-    void DoFlush(bool force);
+    void DoFlush(bool force, bool retryFailed = true);
     void OnFlushResponse(const TFlushRequestExecutor::TResponse& response);
 
     void DoErase(bool force, TBlocksDirtyMap::EEraseType eraseType);
@@ -163,7 +163,6 @@ private:
 
     size_t InflightWritesCount = 0;
     size_t InflightFlushesCount = 0;
-    bool FlushBatchFailed = false;
     bool CleaningUpScheduled = false;
     bool Stopped = false;
 
