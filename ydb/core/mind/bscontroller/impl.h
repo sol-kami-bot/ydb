@@ -2274,6 +2274,11 @@ public:
         Loaded = true;
         LoadedAt = TActivationContext::Monotonic();
         ApplyStorageConfig();
+        // The controller may have missed the entire first phase while offline.
+        // Reconcile persisted dynamic group stages before replaying queued reports.
+        if (BridgeInfo) {
+            CheckUnsyncedBridgePiles();
+        }
 
         for (const auto& [id, info] : GroupMap) {
             if (info->VirtualGroupState) {

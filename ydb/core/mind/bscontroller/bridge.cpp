@@ -93,7 +93,8 @@ public:
                 if (!--self->NumPendingBridgeSyncFinishedResponses) {
                     Y_ABORT_UNLESS(self->CheckingUnsyncedBridgePiles);
                     self->CheckingUnsyncedBridgePiles = false;
-                    if (self->NotifyBridgeSyncFinishedErrors) {
+                    // A successful reply may belong to the previous rejoin.
+                    if (self->NotifyBridgeSyncFinishedErrors || self->RecheckUnsyncedBridgePiles) {
                         self->CheckUnsyncedBridgePiles();
                     }
                 }
