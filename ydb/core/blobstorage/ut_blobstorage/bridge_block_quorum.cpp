@@ -2,7 +2,9 @@
 #include <ydb/core/blobstorage/nodewarden/node_warden_events.h>
 
 #include <ydb/core/blobstorage/bridge/syncer/syncer.h>
+#include <ydb/core/blobstorage/pdisk/blobstorage_pdisk.h>
 #include <util/system/type_name.h>
+#include <algorithm>
 
 namespace {
 
@@ -321,16 +323,86 @@ Y_UNIT_TEST_SUITE(BridgeBlockQuorum) {
         test.CheckCompletion(true);
     }
 
+    Y_UNIT_TEST(AlreadyWaitsForItsOwnBlockLsn) {
+        TBlockSyncTest test;
+        auto& runtime = test.Env.Runtime;
+        auto filter = std::move(runtime->FilterFunction);
+        TActorId skeleton;
+        std::vector<ui64> lsns;
+        std::vector<std::pair<ui32, std::unique_ptr<IEventHandle>>> held;
+        std::vector<NKikimrProto::EReplyStatus> replies;
+        ui64 confirmedThrough = 0;
+        ui64 receivedThrough = 0;
+        ui32 requests = 0;
+        runtime->FilterFunction = [&](ui32 nodeId, std::unique_ptr<IEventHandle>& ev) {
+            if (ev->GetTypeRewrite() == TEvBlobStorage::EvLog &&
+                    ev->Get<NPDisk::TEvLog>()->Signature.GetUnmasked() == TLogSignature::SignatureBlock &&
+                    nodeId == test.Target->GetActorId(0).NodeId()) {
+                skeleton = ev->Sender;
+                lsns.push_back(ev->Get<NPDisk::TEvLog>()->Lsn);
+            }
+            if (skeleton && ev->GetRecipientRewrite() == skeleton) {
+                if (ev->GetTypeRewrite() == TEvBlobStorage::EvLogResult) {
+                    const auto& results = ev->Get<NPDisk::TEvLogResult>()->Results;
+                    if (!results.empty() && results.back().Lsn > confirmedThrough) {
+                        receivedThrough = results.back().Lsn;
+                        held.emplace_back(nodeId, std::move(ev));
+                        return false;
+                    }
+                }
+                if (ev->GetTypeRewrite() == TEvBlobStorage::EvVBlock) {
+                    ++requests;
+                }
+            }
+            if (ev->GetTypeRewrite() == TEvBlobStorage::EvVBlockResult && ev->GetRecipientRewrite() == test.Edge) {
+                replies.push_back(ev->Get<TEvBlobStorage::TEvVBlockResult>()->Record.GetStatus());
+                return false;
+            }
+            return filter(nodeId, ev);
+        };
+        auto send = [&](ui64 tablet) {
+            runtime->Send(new IEventHandle(test.BlockQueue, test.Edge, new TEvBlobStorage::TEvVBlock(
+                tablet, Generation, test.Target->GetVDiskId(0), TInstant::Max())), test.Edge.NodeId());
+        };
+
+        // Capture each confirmation separately before issuing the duplicate.
+        send(TabletId + 1);
+        test.Wait([&] { return lsns.size() == 1 && receivedThrough >= lsns[0]; });
+        auto first = std::exchange(held, {});
+        send(TabletId);
+        test.Wait([&] { return lsns.size() == 2 && receivedThrough >= lsns[1]; });
+        UNIT_ASSERT(lsns[0] < lsns[1]);
+        send(TabletId);
+        test.Wait([&] { return requests == 2; }); // The first log identified the skeleton.
+        UNIT_ASSERT(replies.empty());
+
+        confirmedThrough = lsns[0];
+        test.Release(first);
+        test.Wait([&] { return !replies.empty(); });
+        test.Env.Sim(TDuration::MilliSeconds(100));
+        UNIT_ASSERT_VALUES_EQUAL(replies.size(), 1);
+        UNIT_ASSERT_VALUES_EQUAL(replies.front(), NKikimrProto::OK);
+        confirmedThrough = Max<ui64>();
+        test.Release(held);
+        test.Wait([&] { return replies.size() == 3; });
+        UNIT_ASSERT_VALUES_EQUAL(std::count(replies.begin(), replies.end(), NKikimrProto::ALREADY), 1);
+        UNIT_ASSERT_VALUES_EQUAL(std::count(replies.begin(), replies.end(), NKikimrProto::OK), 2);
+        runtime->FilterFunction = std::move(filter);
+    }
+
     Y_UNIT_TEST(EqualMinorityBlocksFenceOldWritesOnBothGroups) {
         TBlockSyncTest test;
         test.BlockReplica(test.Source);
         test.BlockReplica(test.Target);
-        test.Start();
-        test.CheckCompletion(true);
-
-        for (const auto& group : {test.Source, test.Target}) {
-            const TString data = "old leader";
-            const TLogoBlobID id(TabletId, Generation - 1, 1, 0, data.size(), 0);
+        const TString data = "old leader";
+        auto checkWrite = [&](const auto& group, ui32 firstStep, NKikimrProto::EReplyStatus expected) {
+            // The only pre-blocked disk must be a handoff, not a primary for this write.
+            ui32 step = firstStep;
+            TLogoBlobID id;
+            do {
+                UNIT_ASSERT(step < firstStep + 1000);
+                id = TLogoBlobID(TabletId, Generation - 1, step++, 0, data.size(), 0);
+            } while (group->GetIdxInSubgroup(group->GetVDiskId(0), id.Hash()) < group->Type.TotalPartCount());
             test.Env.Runtime->WrapInActorContext(test.Edge, [&] {
                 auto put = std::make_unique<TEvBlobStorage::TEvPut>(id, data, TInstant::Max());
                 put->ForceGroupGeneration = group->GroupGeneration;
@@ -339,7 +411,15 @@ Y_UNIT_TEST_SUITE(BridgeBlockQuorum) {
             auto result = test.Env.WaitForEdgeActorEvent<TEvBlobStorage::TEvPutResult>(test.Edge, false,
                 test.Env.Runtime->GetClock() + TDuration::Seconds(5));
             UNIT_ASSERT(result);
-            UNIT_ASSERT_VALUES_EQUAL(result->Get()->Status, NKikimrProto::BLOCKED);
+            UNIT_ASSERT_VALUES_EQUAL(result->Get()->Status, expected);
+        };
+        for (const auto& group : {test.Source, test.Target}) {
+            checkWrite(group, 1, NKikimrProto::OK);
+        }
+        test.Start();
+        test.CheckCompletion(true);
+        for (const auto& group : {test.Source, test.Target}) {
+            checkWrite(group, 1001, NKikimrProto::BLOCKED);
         }
     }
 
