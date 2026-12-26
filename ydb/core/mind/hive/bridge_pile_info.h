@@ -10,6 +10,9 @@ struct TBridgePileInfo {
     bool Drain = false;
     THiveDrain* DrainActor = nullptr;
     bool DrainRetry = false;
+    bool DrainRetryScheduled = false;
+    // Only moves inherited from a previous Hive incarnation. The live actor tracks its own kicks.
+    std::unordered_set<TTabletId> RecoveringLeaders;
     TVector<TActorId> DrainInitiators; // Currently always empty
 
     TBridgePileInfo(const TBridgeInfo::TPile& wardenPileInfo)

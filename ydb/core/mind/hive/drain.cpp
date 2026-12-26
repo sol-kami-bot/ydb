@@ -111,7 +111,8 @@ protected:
                         {"targetNodeId", node->Id});
                     Hive->TabletCounters->Cumulative()[NHive::COUNTER_DRAIN_EXECUTED].Increment(1);
                     Hive->RecordTabletMove(THive::TTabletMoveInfo(TInstant::Now(), *tablet, tablet->Node->Id, node->Id));
-                    Hive->Execute(Hive->CreateRestartTablet(tabletId, node->Id));
+                    const auto* source = std::get_if<TBridgePileId>(&Target);
+                    Hive->Execute(Hive->CreateRestartTablet(tabletId, node->Id, source ? *source : TBridgePileId{}));
                 } else {
                     if (std::holds_alternative<THive::TNoNodeFound>(result) || std::holds_alternative<THive::TNotEnoughResources>(result)) {
                         Hive->TabletCounters->Cumulative()[NHive::COUNTER_DRAIN_FAILED].Increment(1);
@@ -312,8 +313,37 @@ THiveDrain* THive::StartHiveDrain(TDrainTarget target, TDrainSettings settings) 
     return balancer;
 }
 
+void THive::SchedulePileDrainRetry(TBridgePileInfo& pile) {
+    if (BridgeInfo && pile.Drain && !pile.DrainActor && !pile.DrainRetryScheduled && !IsPrimaryPile(pile.Id)) {
+        pile.DrainRetryScheduled = true;
+        auto* retry = new TEvPrivate::TEvProcessPileDrains();
+        retry->RetryPile = pile.Id;
+        Schedule(TDuration::Seconds(10), retry);
+    }
+}
+
+void THive::FinishPileMove(TLeaderTabletInfo& leader, NIceDb::TNiceDb& db) {
+    if (const auto id = std::exchange(leader.DrainSourcePile, TBridgePileId{})) {
+        db.Table<Schema::Tablet>().Key(leader.Id).UpdateToNull<Schema::Tablet::DrainSourcePile>();
+        auto it = BridgePiles.find(id);
+        if (it != BridgePiles.end() && it->second.RecoveringLeaders.erase(leader.Id)) {
+            ProcessPileDrains();
+        }
+    }
+}
+
 void THive::StartPileDrain(TBridgePileInfo& pile) {
     if (!pile.Drain || pile.DrainActor || IsPrimaryPile(pile.Id)) {
+        return;
+    }
+    // A restart drops the actor's KickInFlight. Wait for the interrupted batch before
+    // starting another one, even if the old Local has not yet received StopTablet.
+    std::erase_if(pile.RecoveringLeaders, [&](TTabletId id) {
+        const auto* leader = FindTablet(id);
+        return !leader || !leader->IsReadyToWork() || leader->DrainSourcePile != pile.Id;
+    });
+    if (!pile.RecoveringLeaders.empty()) {
+        SchedulePileDrainRetry(pile);
         return;
     }
     if (std::none_of(Nodes.begin(), Nodes.end(), [&](const auto& item) {
@@ -323,6 +353,9 @@ void THive::StartPileDrain(TBridgePileInfo& pile) {
         return;
     }
     pile.DrainActor = StartHiveDrain(pile.Id, TDrainSettings{.DownPolicy = NKikimrHive::DRAIN_POLICY_NO_DOWN, .Forward = false});
+    if (!pile.DrainActor) {
+        SchedulePileDrainRetry(pile);
+    }
 }
 
 bool THive::HasTabletsToDrain(TBridgePileId pileId) const {
@@ -360,7 +393,18 @@ void THive::HandleInit(TEvPrivate::TEvProcessPileDrains::TPtr&) {
     ProcessPileDrainsScheduled = false;
 }
 
-void THive::Handle(TEvPrivate::TEvProcessPileDrains::TPtr&) {
+void THive::Handle(TEvPrivate::TEvProcessPileDrains::TPtr& ev) {
+    // Keep delayed retries separate from immediate node and configuration updates.
+    if (const auto id = ev->Get()->RetryPile) {
+        if (auto it = BridgePiles.find(id); it != BridgePiles.end()) {
+            auto& pile = it->second;
+            pile.DrainRetryScheduled = false;
+            if (pile.Drain && !pile.DrainActor) {
+                ProcessPileDrains();
+            }
+        }
+        return;
+    }
     ProcessPileDrainsScheduled = false;
     if (!BridgeInfo || std::none_of(BridgePiles.begin(), BridgePiles.end(), [](const auto& item) { return item.second.Drain; })) {
         return;

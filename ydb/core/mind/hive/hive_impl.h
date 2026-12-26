@@ -263,6 +263,8 @@ protected:
     void StartHiveBalancer(TBalancerSettings&& settings);
     void ProcessPileDrains();
     void StartPileDrain(TBridgePileInfo& pile);
+    void SchedulePileDrainRetry(TBridgePileInfo& pile);
+    void FinishPileMove(TLeaderTabletInfo& leader, NIceDb::TNiceDb& db);
     bool HasTabletsToDrain(TBridgePileId pileId) const;
     THiveDrain* StartHiveDrain(TDrainTarget target, TDrainSettings settings);
     void StartHiveFill(TNodeId nodeId, const TActorId& initiator);
@@ -278,7 +280,7 @@ protected:
     ITransaction* CreateCutTabletHistory(TEvHive::TEvCutTabletHistory::TPtr& ev);
     ITransaction* CreateBlockStorageResult(TEvTabletBase::TEvBlockBlobStorageResult::TPtr& ev);
     ITransaction* CreateRestartTablet(TFullTabletId tabletId);
-    ITransaction* CreateRestartTablet(TFullTabletId tabletId, TNodeId preferredNodeId);
+    ITransaction* CreateRestartTablet(TFullTabletId tabletId, TNodeId preferredNodeId, TBridgePileId drainSource = {});
     ITransaction* CreateForceRestartTablet(TFullTabletId tabletId);
     ITransaction* CreateInitScheme();
     ITransaction* CreateAdoptTablet(NKikimrHive::TEvAdoptTablet &rec, const TActorId &sender, const ui64 cookie);

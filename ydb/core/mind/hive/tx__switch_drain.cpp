@@ -152,6 +152,8 @@ public:
             if (Self->BridgeInfo && !pile.DrainActor && std::exchange(pile.DrainRetry, false)) {
                 Self->StartPileDrain(pile);
             }
+            // Resource availability may change without a node status event.
+            Self->SchedulePileDrainRetry(pile);
         } else {
             Self->ProcessPileDrains();
         }

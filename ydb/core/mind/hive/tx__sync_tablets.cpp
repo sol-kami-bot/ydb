@@ -181,6 +181,9 @@ public:
                     if (tablet->IsLeader()) {
                         tablet->GetLeader().KnownGeneration = ti.GetGeneration();
                     }
+                    if (tablet->IsLeader()) {
+                        Self->FinishPileMove(tablet->AsLeader(), db);
+                    }
                     if (tablet->BecomeRunning(node.Id)) {
                         if (tablet->IsLeader()) {
                             db.Table<Schema::Tablet>().Key(tablet->GetLeader().Id).Update(NIceDb::TUpdate<Schema::Tablet::LeaderNode>(tablet->NodeId),

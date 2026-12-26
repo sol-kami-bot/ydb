@@ -57,7 +57,9 @@ struct TEvPrivate {
         {}
     };
 
-    struct TEvProcessPileDrains : TEventLocal<TEvProcessPileDrains, EvProcessPileDrains> {};
+    struct TEvProcessPileDrains : TEventLocal<TEvProcessPileDrains, EvProcessPileDrains> {
+        TBridgePileId RetryPile;
+    };
 
     struct TEvProcessBootQueue : TEventLocal<TEvProcessBootQueue, EvProcessBootQueue> {
         bool ProcessWaitQueue = false; // Only for use in tests
