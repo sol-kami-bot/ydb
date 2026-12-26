@@ -412,6 +412,14 @@ namespace {
     STFUNC(TDDiskActor::StateWaitForPersistentBuffer) {
         if (ev->GetTypeRewrite() == TEvents::TSystem::Gone && ev->Sender == PersistentBufferActorId) {
             FinishShutdown();
+            return;
+        }
+
+        // The actor stays alive only to drain its child. Give tracked requests
+        // the same delivery outcome as after the actor has been unregistered.
+        if (auto reply = IEventHandle::ForwardOnNondelivery(
+                std::move(ev), TEvents::TEvUndelivered::ReasonActorUnknown)) {
+            TActivationContext::Send(std::move(reply));
         }
     }
 

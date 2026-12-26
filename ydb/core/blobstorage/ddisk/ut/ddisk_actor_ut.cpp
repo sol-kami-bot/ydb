@@ -338,6 +338,16 @@ Y_UNIT_TEST_SUITE(TDDiskActorTest) {
         UNIT_ASSERT(ctx.Runtime.WrapInActorContext(ddiskActorId, [](IActor*) {}));
         UNIT_ASSERT(ctx.Runtime.WrapInActorContext(persistentBufferActorId, [](IActor*) {}));
 
+        // A sync reader must not wait forever while the child drains.
+        constexpr ui64 cookie = 12345;
+        ctx.Runtime.Send(new IEventHandle(disk.ServiceId, ctx.Edge,
+            new NDDisk::TEvRead(), IEventHandle::FlagTrackDelivery, cookie), NodeId);
+        const auto failed = WaitFromDDisk<TEvents::TEvUndelivered>(ctx);
+        UNIT_ASSERT_VALUES_EQUAL(failed->Cookie, cookie);
+        UNIT_ASSERT_VALUES_EQUAL(failed->Get()->SourceType, NDDisk::TEvRead::EventType);
+        UNIT_ASSERT_VALUES_EQUAL(failed->Get()->Reason, TEvents::TEvUndelivered::ReasonActorUnknown);
+        UNIT_ASSERT(ctx.Runtime.WrapInActorContext(ddiskActorId, [](IActor*) {}));
+
         ctx.Runtime.FilterFunction = {};
         ctx.Runtime.Send(std::move(blockedPersistentBufferPoison), NodeId);
         const auto gone = WaitFromDDisk<TEvents::TEvGone>(ctx);
