@@ -628,9 +628,9 @@ void TBlocksDirtyMap::FlushFinished(
     const TVector<TPBufferKey>& flushOk,
     const TVector<TPBufferKey>& flushFailed)
 {
-    if (DisabledHosts.Get(route.DestinationHostIndex)) {
-        // No processing is required, all inflight operations have been updated
-        // when transition to disabled state occurs.
+    if (!DesiredDDisks.Get(route.DestinationHostIndex)) {
+        // Evacuation drops the destination from the flush masks. A temporary
+        // outage keeps it there, so the outstanding reply still matters.
         return;
     }
 

@@ -273,7 +273,9 @@ THostMask TInflightInfo::GetEraseNeeded() const
 void TInflightInfo::RemoveHosts(THostMask removed)
 {
     const THostMask removedFromWrite = WriteRequested.LogicalAnd(removed);
-    if (removedFromWrite.Empty()) {
+    // A handoff can flush to a DDisk that did not receive the write.
+    // Drop removed destinations from the flush masks in that case too.
+    if (removedFromWrite.Empty() && FlushDesired.LogicalAnd(removed).Empty()) {
         return;
     }
 

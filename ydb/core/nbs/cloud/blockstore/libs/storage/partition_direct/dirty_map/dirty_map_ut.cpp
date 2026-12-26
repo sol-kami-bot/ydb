@@ -1142,6 +1142,93 @@ Y_UNIT_TEST_SUITE(TDirtyMapTest)
         UNIT_ASSERT(dirtyMap.GetSafeBarrierForErase() == older);
     }
 
+    Y_UNIT_TEST(ShouldTrackTemporaryOutageAcrossGenerations)
+    {
+        for (bool fail: {false, true}) {
+            const TPBufferKey older{.Generation = 7, .Lsn = 1};
+            const TPBufferKey newer{.Generation = 8, .Lsn = 1};
+            auto config = MakeTestVChunkConfig();
+            TBlocksDirtyMap map(
+                config,
+                DefaultBlockSize,
+                DefaultVChunkSize / DefaultBlockSize);
+            const auto range = TBlockRange64::WithLength(10, 1);
+            const auto hosts = MakePrimaryHosts();
+            for (const auto& key: {older, newer}) {
+                map.RegisterInflightWrite(key, range);
+                map.WriteFinished(key, range, hosts, hosts);
+            }
+
+            auto first = map.MakeFlushHint(1);
+            UNIT_ASSERT_VALUES_EQUAL(3, first.GetAllHints().size());
+            config.DisableHost(0);
+            map.UpdateConfig(config);
+            for (const auto& [route, hint]: first.GetAllHints()) {
+                UNIT_ASSERT_VALUES_EQUAL(1, hint.Segments.size());
+                if (fail && route.DestinationHostIndex == 0) {
+                    map.FlushFinished(route, {}, {older});
+                } else {
+                    map.FlushFinished(route, {older}, {});
+                }
+            }
+            UNIT_ASSERT(map.MakeFlushHint(1).Empty());
+            config.EnableHost(0);
+            map.UpdateConfig(config);
+            if (fail) {
+                auto retry = map.MakeFlushHint(1);
+                UNIT_ASSERT_VALUES_EQUAL(1, retry.GetAllHints().size());
+                const auto& [route, hint] = *retry.GetAllHints().begin();
+                UNIT_ASSERT(route.DestinationHostIndex == 0);
+                UNIT_ASSERT(hint.Segments.at(0).PBufferKey == older);
+                map.FlushFinished(route, {older}, {});
+            }
+            auto next = map.MakeFlushHint(1);
+            UNIT_ASSERT_VALUES_EQUAL(3, next.GetAllHints().size());
+            for (const auto& [route, hint]: next.GetAllHints()) {
+                Y_UNUSED(route);
+                UNIT_ASSERT(hint.Segments.at(0).PBufferKey == newer);
+            }
+        }
+    }
+
+    Y_UNIT_TEST(ShouldReleaseEvacuatedHandoffAcrossGenerations)
+    {
+        const TPBufferKey older{.Generation = 7, .Lsn = 1};
+        const TPBufferKey newer{.Generation = 8, .Lsn = 1};
+        auto config = MakeTestVChunkConfig();
+        TBlocksDirtyMap map(
+            config,
+            DefaultBlockSize,
+            DefaultVChunkSize / DefaultBlockSize);
+        const auto range = TBlockRange64::WithLength(10, 10);
+        for (THostIndex h = 1; h <= 3; ++h) {
+            map.RestorePBuffer(older, range, h);
+            map.RestorePBuffer(newer, range, h);
+        }
+        auto first = map.MakeFlushHint(1);
+        UNIT_ASSERT_VALUES_EQUAL(3, first.GetAllHints().size());
+        for (const auto& [route, hint]: first.GetAllHints()) {
+            UNIT_ASSERT(hint.Segments.at(0).PBufferKey == older);
+            if (route.DestinationHostIndex != 0) {
+                map.FlushFinished(route, {older}, {});
+            }
+        }
+        config.EvacuateHost(0);
+        map.UpdateConfig(config);
+        // A late result for an evacuated destination is no longer relevant.
+        map.FlushFinished(
+            THostRoute{.SourceHostIndex = 1, .DestinationHostIndex = 0},
+            {},
+            {older});
+        UNIT_ASSERT_VALUES_EQUAL(3, map.MakeEraseHint(1).GetAllHints().size());
+        auto next = map.MakeFlushHint(1);
+        UNIT_ASSERT(!next.Empty());
+        for (const auto& [route, hint]: next.GetAllHints()) {
+            UNIT_ASSERT(route.DestinationHostIndex != 0);
+            UNIT_ASSERT(hint.Segments.at(0).PBufferKey == newer);
+        }
+    }
+
     Y_UNIT_TEST(ShouldOrderOverwritesAcrossGenerations)
     {
         const auto config = MakeTestVChunkConfig();
