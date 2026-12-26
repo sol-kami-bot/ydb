@@ -39,6 +39,7 @@ namespace NKikimr::NStorage {
         if (vdisk.RuntimeData) {
             vdiskRunning = true;
             const TActorId recipient = vdisk.RuntimeData->ActorId;
+            vdisk.WasDDisk = vdisk.RuntimeData->DDisk;
             vdisk.ShutdownActorId = recipient;
             vdisk.TIntrusiveListItem<TVDiskRecord, TGroupRelationTag>::Unlink();
             TActivationContext::Send(new IEventHandle(TEvents::TSystem::Poison, 0, recipient, {}, nullptr, 0));
@@ -173,6 +174,12 @@ namespace NKikimr::NStorage {
             // entangle VDisk with the group
             group.VDisksOfGroup.PushBack(&vdisk);
         } else {
+            // VDisk replay cannot interpret a DDisk owner's chunk maps. Keep
+            // the slot stopped until the controller removes the donor.
+            const auto group = Groups.find(vdisk.GetGroupId());
+            if (vdisk.WasDDisk || (group != Groups.end() && group->second.Group && group->second.Group->GetDDisk())) {
+                return;
+            }
             const auto& dm = vdisk.Config.GetDonorMode();
             TBlobStorageGroupType type(static_cast<TBlobStorageGroupType::EErasureSpecies>(dm.GetErasureSpecies()));
 
@@ -580,7 +587,18 @@ namespace NKikimr::NStorage {
             return;
         }
         PoisonLocalVDisk(vdisk);
-        auto it = SlayInFlight.emplace(vslotId, TSlay{vdisk.GetVDiskId(), 0, destroy}).first;
+        // A PDisk restart keeps its actor, but a replacement can reuse its
+        // service address. Pin delayed requests to the original actor.
+        const auto pdisk = LocalPDisks.find({vslotId.NodeId, vslotId.PDiskId});
+        const auto actorId = TActivationContext::ActorSystem()->LookupLocalService(
+            MakeBlobStoragePDiskID(vslotId.NodeId, vslotId.PDiskId));
+        const auto& loc = vdisk.Config.GetVDiskLocation();
+        if (!actorId || pdisk == LocalPDisks.end() ||
+                (loc.HasPDiskGuid() && loc.GetPDiskGuid() != pdisk->second.Record.GetPDiskGuid())) {
+            SendVDiskReport(vslotId, vdisk.GetVDiskId(), NKikimrBlobStorage::TEvControllerNodeReport::OPERATION_ERROR);
+            return;
+        }
+        auto it = SlayInFlight.emplace(vslotId, TSlay{vdisk.GetVDiskId(), actorId, 0, destroy}).first;
         IssueSlay(vslotId, it->second);
     }
 
@@ -590,7 +608,7 @@ namespace NKikimr::NStorage {
             return;
         }
         slay.Round = NextLocalPDiskInitOwnerRound();
-        Send(MakeBlobStoragePDiskID(slot.NodeId, slot.PDiskId),
+        Send(slay.PDiskActorId,
             new NPDisk::TEvSlay(slay.VDiskId, slay.Round, slot.PDiskId, slot.VDiskSlotId));
     }
 

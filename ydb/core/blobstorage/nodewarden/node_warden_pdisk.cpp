@@ -343,6 +343,12 @@ namespace NKikimr::NStorage {
                 const auto& [cookie, generation] = *it++;
                 ProcessShredStatus(cookie, generation, "pdisk has been restarted");
             }
+            // Retire outstanding rounds, including slots already erased while
+            // their DDisk was draining. A replacement must start unblocked.
+            auto slay = SlayInFlight.lower_bound({LocalNodeId, pdiskId, 0});
+            while (slay != SlayInFlight.end() && slay->first.NodeId == LocalNodeId && slay->first.PDiskId == pdiskId) {
+                slay = SlayInFlight.erase(slay);
+            }
             LocalPDisks.erase(it);
             PDiskRestartInFlight.erase(pdiskId);
             PDisksWaitingForDDisks.erase(pdiskId);

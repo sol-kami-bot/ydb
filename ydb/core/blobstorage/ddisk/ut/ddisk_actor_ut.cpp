@@ -1199,6 +1199,25 @@ Y_UNIT_TEST_SUITE(TDDiskActorTest) {
         AssertStatus(syncResult, TReplyStatus::ERROR);
     }
 
+    Y_UNIT_TEST(PoisonFailsAcceptedSyncWaitingForRead) {
+        TTestContext ctx;
+        const auto disk = ctx.CreateDDisk(10, 1);
+        const auto creds = Connect(ctx, disk.ServiceId, 50, 1);
+        const auto source = ctx.Runtime.AllocateEdgeActor(NodeId, __FILE__, __LINE__);
+        ctx.Runtime.RegisterService(MakeBlobStorageDDiskId(NodeId, 99, 1), source);
+        const auto sourceId = MakeSyncSourceId(99, 1);
+        auto sync = std::make_unique<NDDisk::TEvSync>(creds);
+        sync->AddSegmentFromDDisk(sourceId, 42, NDDisk::TBlockSelector(0, 0, BlockSize));
+        SendToDDisk(ctx, disk.ServiceId, sync.release(), 123);
+        auto read = ctx.Runtime.WaitForEdgeActorEvent({source});
+        UNIT_ASSERT_VALUES_EQUAL(read->GetTypeRewrite(), static_cast<ui32>(NDDisk::TEv::EvRead));
+
+        SendToDDisk(ctx, disk.ServiceId, new TEvents::TEvPoison());
+        auto result = WaitFromDDisk<NDDisk::TEvSyncResult>(ctx);
+        AssertStatus(result, TReplyStatus::ERROR);
+        UNIT_ASSERT_VALUES_EQUAL(result->Cookie, 123);
+    }
+
     Y_UNIT_TEST(LateOutdatedSyncReadResultDoesNotLogUnknownSync) {
         TStringStream log;
         TTestContext ctx;

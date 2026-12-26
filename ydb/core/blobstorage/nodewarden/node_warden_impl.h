@@ -500,6 +500,8 @@ namespace NKikimr::NStorage {
                 bool DDisk;
             };
             std::optional<TRuntimeData> RuntimeData;
+            // Donor topology has no storage type of its own.
+            bool WasDDisk = false;
             bool ShutdownPending = false;
             TActorId ShutdownActorId;
             bool RestartAfterShutdown = false;
@@ -559,6 +561,7 @@ namespace NKikimr::NStorage {
         std::map<TVSlotId, TActorId> DDiskBySlot;
         struct TSlay {
             TVDiskID VDiskId;
+            TActorId PDiskActorId;
             ui64 Round = 0;
             bool Destroy = false;
         };

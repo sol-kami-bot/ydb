@@ -719,8 +719,8 @@ void TNodeWarden::Handle(NPDisk::TEvSlayResult::TPtr ev) {
     switch (msg.Status) {
         case NKikimrProto::NOTREADY: {
             const ui64 round = NextLocalPDiskInitOwnerRound();
-            TActivationContext::Schedule(TDuration::Seconds(1), new IEventHandle(MakeBlobStoragePDiskID(LocalNodeId,
-                msg.PDiskId), SelfId(), new NPDisk::TEvSlay(msg.VDiskId, round, msg.PDiskId, msg.VSlotId)));
+            TActivationContext::Schedule(TDuration::Seconds(1), new IEventHandle(it->second.PDiskActorId,
+                SelfId(), new NPDisk::TEvSlay(msg.VDiskId, round, msg.PDiskId, msg.VSlotId)));
             it->second.Round = round;
             break;
         }

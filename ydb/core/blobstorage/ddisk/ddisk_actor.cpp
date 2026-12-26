@@ -431,6 +431,21 @@ namespace {
             UringRouter.reset();
         }
 #endif
+        // A sync accepted before poison may still be waiting for a remote
+        // read or a local completion. Its sender already saw delivery.
+        using TStatus = NKikimrBlobStorage::NDDisk::TReplyStatus;
+        while (!SyncsInFlight.empty()) {
+            auto it = SyncsInFlight.begin();
+            auto& sync = it->second;
+            sync.ErrorReason << "DDisk is stopping";
+            for (auto& request : sync.Requests) {
+                if (request.Status == TStatus::UNKNOWN) {
+                    request.Status = TStatus::ERROR;
+                    request.ErrorReason << "DDisk is stopping";
+                }
+            }
+            ReplySync(it);
+        }
         CountersBase->RemoveSubgroupChain(CountersChain);
         if (!IsPersistentBufferActor) {
             Send(MakeBlobStorageNodeWardenID(SelfId().NodeId()), new TEvents::TEvGone());
