@@ -51,6 +51,11 @@ Y_UNIT_TEST_SUITE(BridgeGet) {
 
         auto& runtime = env.Runtime;
         const auto edge = runtime->AllocateEdgeActor(1, __FILE__, __LINE__);
+        // The runtime resolves services before filtering events. Without a destination,
+        // undelivered requests are forwarded to the node warden instead.
+        for (const auto& pile : state->GetPile()) {
+            runtime->RegisterService(MakeBlobStorageProxyID(pile.GetGroupId()), edge);
+        }
         const auto proxy = runtime->Register(CreateBridgeProxyActor(info), 1);
         std::map<std::pair<ui32, ui32>, ui32> sent;
         runtime->FilterFunction = [&](ui32, std::unique_ptr<IEventHandle>& ev) {

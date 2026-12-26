@@ -5406,11 +5406,11 @@ selector_config: []
         UNIT_ASSERT(!NStorage::StartConnectedPileSync(&config, {}));
         UNIT_ASSERT_VALUES_EQUAL(ss->GetGroups(0).GetGroupGeneration(), 1);
         UNIT_ASSERT(NStorage::StartConnectedPileSync(&config, {id}));
-        UNIT_ASSERT_VALUES_EQUAL(cluster->GetPerPileState(1), NKikimrBridge::TClusterState::NOT_SYNCHRONIZED_2);
+        UNIT_ASSERT(cluster->GetPerPileState(1) == NKikimrBridge::TClusterState::NOT_SYNCHRONIZED_2);
         UNIT_ASSERT_VALUES_EQUAL(sync->GetBecameUnsyncedGeneration(), 8);
         UNIT_ASSERT_VALUES_EQUAL(state->GetClusterStateGeneration(), 8);
-        UNIT_ASSERT_VALUES_EQUAL(state->GetPile(0).GetStage(), NKikimrBridge::TGroupState::SYNCED);
-        UNIT_ASSERT_VALUES_EQUAL(state->GetPile(1).GetStage(), NKikimrBridge::TGroupState::BLOCKS);
+        UNIT_ASSERT(state->GetPile(0).GetStage() == NKikimrBridge::TGroupState::SYNCED);
+        UNIT_ASSERT(state->GetPile(1).GetStage() == NKikimrBridge::TGroupState::BLOCKS);
         UNIT_ASSERT_VALUES_EQUAL(state->GetPile(1).GetBecameUnsyncedGeneration(), 8);
         UNIT_ASSERT(!NStorage::StartConnectedPileSync(&config, {id}));
         for (const auto& group : ss->GetGroups()) {
