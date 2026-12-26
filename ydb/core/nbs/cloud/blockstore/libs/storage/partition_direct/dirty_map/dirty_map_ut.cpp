@@ -1043,12 +1043,45 @@ Y_UNIT_TEST_SUITE(TDirtyMapTest)
         for (const auto& [route, hint]: older.GetAllHints()) {
             dirtyMap.FlushFinished(route, {}, MakeLsnVector(hint.Segments));
         }
+        dirtyMap.LockPBuffer(10);
+        UNIT_ASSERT(dirtyMap.MakeFlushHint(1).Empty());
+        dirtyMap.UnlockPBuffer(10);
         auto retry = dirtyMap.MakeFlushHint(1);
         checkBatch(retry, 10);
         for (const auto& [route, hint]: retry.GetAllHints()) {
             dirtyMap.FlushFinished(route, MakeLsnVector(hint.Segments), {});
         }
         checkBatch(dirtyMap.MakeFlushHint(1), 20);
+    }
+
+    Y_UNIT_TEST(ShouldNotWaitForSubQuorumRestoreToFlush)
+    {
+        const auto config = MakeTestVChunkConfig();
+        const auto range = TBlockRange64::WithLength(10, 10);
+        const auto hosts = MakePrimaryHosts();
+        for (THostIndex copies = 1; copies < 3; ++copies) {
+            TBlocksDirtyMap dirtyMap(
+                config,
+                DefaultBlockSize,
+                DefaultVChunkSize / DefaultBlockSize);
+            for (THostIndex host = 0; host < copies; ++host) {
+                dirtyMap.RestorePBuffer(10, range, host);
+            }
+            dirtyMap.RegisterInflightWrite(20, range);
+            dirtyMap.WriteFinished(20, range, hosts, hosts);
+            auto batch = dirtyMap.MakeFlushHint(1);
+            UNIT_ASSERT_VALUES_EQUAL(3, batch.GetAllHints().size());
+            for (const auto& [route, hint]: batch.GetAllHints()) {
+                UNIT_ASSERT_VALUES_EQUAL(1, hint.Segments.size());
+                UNIT_ASSERT_VALUES_EQUAL(20, hint.Segments.front().Lsn);
+                dirtyMap.FlushFinished(route, {20}, {});
+            }
+            // A partial record is neither replayed nor declared durable.
+            UNIT_ASSERT_VALUES_EQUAL(
+                10,
+                dirtyMap.GetSafeBarrierForErase().value());
+            UNIT_ASSERT(!dirtyMap.NeedFlush());
+        }
     }
 
     Y_UNIT_TEST(ShouldLockPBuffer)

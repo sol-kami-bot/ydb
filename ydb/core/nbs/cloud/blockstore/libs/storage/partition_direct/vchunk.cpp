@@ -373,6 +373,9 @@ void TVChunk::UpdateDirtyMap(const TDBGRestoreResponse& response)
 
     DoFlush(false);
     DoErase(false, TBlocksDirtyMap::EEraseType::Standard);
+    if (BlocksDirtyMap.NeedFlush() || BlocksDirtyMap.NeedErase()) {
+        ScheduleCleaningUp();
+    }
 }
 
 void TVChunk::DoStart()
@@ -586,6 +589,8 @@ void TVChunk::DoFlush(bool force)
         flushBatch.GetAllHints().size(),
         force ? "force" : "normal");
 
+    // A transport can complete inline. Count the whole batch before Run().
+    InflightFlushesCount += flushBatch.GetAllHints().size();
     for (auto& [route, hint]: flushBatch.TakeAllHints()) {
         auto flushExecutor = std::make_shared<TFlushRequestExecutor>(
             ActorSystem,
@@ -608,7 +613,6 @@ void TVChunk::DoFlush(bool force)
                 }
             });
 
-        ++InflightFlushesCount;
         flushExecutor->Run();
     }
 }
@@ -624,6 +628,7 @@ void TVChunk::OnFlushResponse(const TFlushRequestExecutor::TResponse& response)
         LogTitle.GetWithTime().c_str());
 
     --InflightFlushesCount;
+    FlushBatchFailed |= !response.FlushFailed.empty();
 
     BlocksDirtyMap.FlushFinished(
         response.Route,
@@ -641,6 +646,22 @@ void TVChunk::OnFlushResponse(const TFlushRequestExecutor::TResponse& response)
 
     DoErase(false, TBlocksDirtyMap::EEraseType::Standard);
     ScheduleCleaningUp();
+
+    if (InflightFlushesCount == 0) {
+        // Drain newly unblocked writes without waiting one timer tick per
+        // overlap. Leave failures to the normal retry path, and avoid
+        // recursively entering DoFlush on synchronous completions.
+        if (!FlushBatchFailed && BlocksDirtyMap.HasDeferredOverlap()) {
+            Executor->ExecuteSimple(
+                [weakSelf = weak_from_this()]()
+                {
+                    if (auto self = weakSelf.lock(); self && !self->Stopped) {
+                        self->DoFlush(true);
+                    }
+                });
+        }
+        FlushBatchFailed = false;
+    }
 }
 
 void TVChunk::DoErase(bool force, TBlocksDirtyMap::EEraseType eraseType)

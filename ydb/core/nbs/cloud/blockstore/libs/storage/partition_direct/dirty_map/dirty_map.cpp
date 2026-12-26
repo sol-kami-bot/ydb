@@ -461,12 +461,15 @@ bool TBlocksDirtyMap::HasOlderUnflushedOverlap(
         range,
         [&](TInflightMap::TFindItem& overlap)
         {
+            using EState = TInflightInfo::EState;
             const auto state = overlap.Value.GetState();
-            const bool onDDisk =
-                state == TInflightInfo::EState::PBufferFlushed ||
-                state == TInflightInfo::EState::PBufferErasing ||
-                state == TInflightInfo::EState::PBufferErased;
-            if (overlap.Key < lsn && !onDDisk) {
+            // A partial restore cannot issue a sync. Keep its read and
+            // cleanup guards, but do not wait for a flush it cannot start.
+            if (overlap.Key < lsn &&
+                (state == EState::PBufferPendingWrite ||
+                 state == EState::PBufferWritten ||
+                 state == EState::PBufferFlushing))
+            {
                 found = true;
                 return TInflightMap::EEnumerateContinuation::Stop;
             }
@@ -491,6 +494,7 @@ TFlushHints TBlocksDirtyMap::MakeFlushHint(size_t batchSize)
 
     TSet<ui64> readyToFlush;
     readyToFlush.swap(ReadyToFlush);
+    OverlapDeferred = false;
 
     for (ui64 lsn: readyToFlush) {
         auto item = Inflight.GetValue(lsn);
@@ -500,6 +504,7 @@ TFlushHints TBlocksDirtyMap::MakeFlushHint(size_t batchSize)
         // Different source hosts can complete their sync requests out of
         // order. Keep the newer write queued until the older one is durable.
         if (HasOlderUnflushedOverlap(lsn, item->Range)) {
+            OverlapDeferred = true;
             ReadyToFlush.insert(lsn);
             continue;
         }

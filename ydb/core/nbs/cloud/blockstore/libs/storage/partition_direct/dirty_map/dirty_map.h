@@ -306,6 +306,11 @@ public:
         size_t byteCount) override;
 
     [[nodiscard]] bool NeedFlush() const;
+    [[nodiscard]] bool HasDeferredOverlap() const
+    {
+        return OverlapDeferred && NeedFlush();
+    }
+
     [[nodiscard]] bool NeedErase() const;
 
     // Debug purposes
@@ -351,6 +356,7 @@ private:
     // Ranges that are written PBuffers with quorum and ready to be flushed to
     // DDisk. Using TSet for O(1) min LSN access.
     TSet<ui64> ReadyToFlush;
+    bool OverlapDeferred = false;
 
     // Ranges that are fully transferred to DDisk and can be erased.
     // Using TSet for O(1) min LSN access.
