@@ -457,6 +457,64 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
         onStop.GetValue(TDuration::Seconds(10));
     }
 
+    Y_UNIT_TEST_F(ShouldQueueEachHostOnceWhileCommitsArePending, TBaseFixture)
+    {
+        Init();
+        auto vchunk = std::make_shared<TVChunk>(
+            Runtime->GetActorSystem(0),
+            PartitionDirectService.get(),
+            VChunkConfig,
+            DirectBlockGroup,
+            3,
+            DefaultVChunkSize,
+            Counters);
+        vchunk->Start();
+
+        const auto grow = [&](size_t target)
+        {
+            auto ready = NewPromise<void>();
+            auto wait = ready.GetFuture();
+            DirectBlockGroup->GetExecutor()->ExecuteSimple(
+                [vchunk, target, ready]() mutable
+                {
+                    // Mirror GrowVChunkToConnections on each AddHost.
+                    const auto count = vchunk->GetConfig().GetHostCount();
+                    for (size_t i = count + 1; i <= target; ++i) {
+                        vchunk->OnHostAppended(i);
+                    }
+                    ready.SetValue();
+                });
+            wait.GetValue(TDuration::Seconds(10));
+        };
+
+        const auto initial = DirectBlockGroupHostCount;
+        grow(initial + 1);
+        grow(initial + 2);
+        UNIT_ASSERT_VALUES_EQUAL(initial, AccessConfig(*vchunk).GetHostCount());
+        UNIT_ASSERT_VALUES_EQUAL(
+            initial + 2,
+            AccessBlocksDirtyMap(*vchunk).GetHostCount());
+
+        CommitConfig();
+        UNIT_ASSERT_VALUES_EQUAL(
+            initial + 1,
+            AccessConfig(*vchunk).GetHostCount());
+        grow(initial + 3);
+        UNIT_ASSERT_VALUES_EQUAL(
+            initial + 3,
+            AccessBlocksDirtyMap(*vchunk).GetHostCount());
+        CommitConfig();
+        UNIT_ASSERT_VALUES_EQUAL(
+            initial + 2,
+            AccessConfig(*vchunk).GetHostCount());
+        CommitConfig();
+        UNIT_ASSERT_VALUES_EQUAL(
+            initial + 3,
+            AccessConfig(*vchunk).GetHostCount());
+        UNIT_ASSERT(ConfigCommits.empty());
+        vchunk->Stop().GetValue(TDuration::Seconds(10));
+    }
+
     Y_UNIT_TEST_F(ShouldSwitchHostToOfflineAndBack, TBaseFixture)
     {
         Init();

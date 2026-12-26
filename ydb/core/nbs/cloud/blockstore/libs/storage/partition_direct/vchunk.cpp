@@ -230,6 +230,12 @@ void TVChunk::OnHostAppended(size_t newHostCount)
 {
     Y_ABORT_UNLESS(ExecutorThreadChecker.Check());
 
+    // The group retries growth from the last committed config. The dirty
+    // map already covers every host whose append is still queued.
+    if (newHostCount <= BlocksDirtyMap.GetHostCount()) {
+        return;
+    }
+
     // Resize synchronously - the config apply below is async, but the new host
     // is connected and used before it runs.
     BlocksDirtyMap.ResizeHosts(newHostCount);
