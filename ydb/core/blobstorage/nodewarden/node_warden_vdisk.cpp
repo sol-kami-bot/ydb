@@ -38,11 +38,8 @@ namespace NKikimr::NStorage {
 
         if (vdisk.RuntimeData) {
             vdiskRunning = true;
-            TActorId recipient = vdisk.GetVDiskServiceId();
-            if (!vdisk.RuntimeData->DDisk) {
-                recipient = vdisk.RuntimeData->ActorId;
-                vdisk.ShutdownActorId = recipient;
-            }
+            const TActorId recipient = vdisk.RuntimeData->ActorId;
+            vdisk.ShutdownActorId = recipient;
             vdisk.TIntrusiveListItem<TVDiskRecord, TGroupRelationTag>::Unlink();
             TActivationContext::Send(new IEventHandle(TEvents::TSystem::Poison, 0, recipient, {}, nullptr, 0));
             vdisk.RuntimeData.reset();
@@ -422,9 +419,9 @@ namespace NKikimr::NStorage {
 
         const TActorId actorId = as->Register(actor.release(), TMailboxType::Revolving, AppData()->SystemPoolId);
         as->RegisterLocalService(vdiskServiceId, actorId);
-        // DDisk actors on this branch do not send TEvGone to NodeWarden.
-        if (!ddisk) {
-            VDiskIdByActor.try_emplace(actorId, vslotId);
+        VDiskIdByActor.try_emplace(actorId, vslotId);
+        if (ddisk) {
+            DDiskBySlot.emplace(vslotId, actorId);
         }
 
         YDB_LOG_DEBUG("StartLocalVDiskActor done",
@@ -465,6 +462,13 @@ namespace NKikimr::NStorage {
         if (const auto it = VDiskIdByActor.find(ev->Sender); it != VDiskIdByActor.end()) {
             const TVSlotId slot = it->second;
             VDiskIdByActor.erase(it);
+            if (auto disk = DDiskBySlot.find(slot); disk != DDiskBySlot.end() && disk->second == ev->Sender) {
+                DDiskBySlot.erase(disk);
+                TrySendPDiskRestart(slot.PDiskId);
+                if (auto slay = SlayInFlight.find(slot); slay != SlayInFlight.end() && !slay->second.Round) {
+                    IssueSlay(slot, slay->second);
+                }
+            }
             if (const auto jt = LocalVDisks.find(slot); jt != LocalVDisks.end()) {
                 TVDiskRecord& vdisk = jt->second;
                 if (vdisk.ShutdownActorId == ev->Sender) {
@@ -569,14 +573,25 @@ namespace NKikimr::NStorage {
             {"VDiskId", vdisk.GetVDiskId()},
             {"VSlotId", vdisk.GetVSlotId()},
             {"slayInFlight", SlayInFlight.contains(vslotId)});
-        if (!SlayInFlight.contains(vslotId)) {
-            PoisonLocalVDisk(vdisk);
-            const TVSlotId vslotId = vdisk.GetVSlotId();
-            const TActorId pdiskServiceId = MakeBlobStoragePDiskID(vslotId.NodeId, vslotId.PDiskId);
-            const ui64 round = NextLocalPDiskInitOwnerRound();
-            Send(pdiskServiceId, new NPDisk::TEvSlay(vdisk.GetVDiskId(), round, vslotId.PDiskId, vslotId.VDiskSlotId));
-            SlayInFlight.emplace(vslotId, round);
+        const bool destroy = vdisk.Config.GetDoDestroy()
+            || vdisk.Config.GetEntityStatus() == NKikimrBlobStorage::EEntityStatus::DESTROY;
+        if (auto it = SlayInFlight.find(vslotId); it != SlayInFlight.end()) {
+            it->second.Destroy |= destroy;
+            return;
         }
+        PoisonLocalVDisk(vdisk);
+        auto it = SlayInFlight.emplace(vslotId, TSlay{vdisk.GetVDiskId(), 0, destroy}).first;
+        IssueSlay(vslotId, it->second);
+    }
+
+    void TNodeWarden::IssueSlay(const TVSlotId& slot, TSlay& slay) {
+        // PDisk cannot see direct writes submitted by DDisk or PersistentBuffer.
+        if (DDiskBySlot.contains(slot) || PDiskRestartInFlight.contains(slot.PDiskId)) {
+            return;
+        }
+        slay.Round = NextLocalPDiskInitOwnerRound();
+        Send(MakeBlobStoragePDiskID(slot.NodeId, slot.PDiskId),
+            new NPDisk::TEvSlay(slay.VDiskId, slay.Round, slot.PDiskId, slot.VDiskSlotId));
     }
 
     void TNodeWarden::Handle(TEvBlobStorage::TEvAskRestartVDisk::TPtr ev) {

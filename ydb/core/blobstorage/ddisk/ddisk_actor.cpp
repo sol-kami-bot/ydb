@@ -7,10 +7,6 @@
 #include <ydb/core/node_whiteboard/node_whiteboard.h>
 #include <ydb/core/util/stlog.h>
 
-#if defined(__linux__)
-#include <unistd.h>
-
-#endif
 #define YDB_LOG_THIS_FILE_COMPONENT BS_DDISK
 
 namespace NKikimr::NDDisk {
@@ -275,6 +271,11 @@ namespace {
         };
 
         STRICT_STFUNC_BODY(
+            case TEvents::TSystem::Gone:
+                if (ev->Sender == PersistentBufferActorId) {
+                    PersistentBufferActorId = {};
+                }
+                break;
             hFunc(TEvConnect, handleQuery)
             hFunc(TEvDisconnect, handleQuery)
             hFunc(TEvWrite, handleQuery)
@@ -356,11 +357,16 @@ namespace {
     }
 
     STFUNC(TDDiskActor::StateFuncTerminate) {
-        // Mirrors VDisk's PDISK_TERMINATE_STATE_FUNC_DEF: ignore everything except poison.
+        // Mirrors VDisk's PDISK_TERMINATE_STATE_FUNC_DEF: remember a stopped child and wait for poison.
         // Reaching this state means PDisk's session for our owner is gone (INVALID_ROUND etc).
         // The owning environment (warden in production, test scaffolding in tests) is expected
         // to send TEvPoison and start a replacement DDisk actor with a fresh OwnerRound.
         switch (ev->GetTypeRewrite()) {
+            case TEvents::TSystem::Gone:
+                if (ev->Sender == PersistentBufferActorId) {
+                    PersistentBufferActorId = {};
+                }
+                break;
             cFunc(TEvents::TSystem::Poison, PassAway)
             default:
                 break;
@@ -395,19 +401,34 @@ namespace {
     void TDDiskActor::PassAway() {
         if (IsPersistentBufferActor) {
             Send(WritePersistentBuffersActor, new NActors::TEvents::TEvPoison());
-        } else {
-            Send(PersistentBufferActorId, new NActors::TEvents::TEvPoison());
+        } else if (PersistentBufferActorId) {
+            Send(PersistentBufferActorId, new TEvents::TEvPoison());
+            Become(&TThis::StateWaitForPersistentBuffer);
+            return;
         }
+        FinishShutdown();
+    }
+
+    STFUNC(TDDiskActor::StateWaitForPersistentBuffer) {
+        if (ev->GetTypeRewrite() == TEvents::TSystem::Gone && ev->Sender == PersistentBufferActorId) {
+            FinishShutdown();
+        }
+    }
+
+    void TDDiskActor::FinishShutdown() {
 #if defined(__linux__)
         if (UringRouter) {
-            for (int i = 0; i < 1000 && UringRouter->GetInflight() > 0; ++i) {
-                usleep(1000);
-            }
+            // Stop submits an IO_DRAIN marker and joins the completion thread.
             UringRouter->Stop();
             UringRouter.reset();
         }
 #endif
         CountersBase->RemoveSubgroupChain(CountersChain);
+        if (!IsPersistentBufferActor) {
+            Send(MakeBlobStorageNodeWardenID(SelfId().NodeId()), new TEvents::TEvGone());
+        } else if (ParentDDiskId) {
+            Send(ParentDDiskId, new TEvents::TEvGone());
+        }
         TActorBootstrapped::PassAway();
     }
 

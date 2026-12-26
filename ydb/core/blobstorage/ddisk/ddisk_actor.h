@@ -790,6 +790,9 @@ namespace NKikimr::NDDisk {
 
         TActorId WritePersistentBuffersActor;
         TActorId PersistentBufferActorId;
+        TActorId ParentDDiskId;
+        STFUNC(StateWaitForPersistentBuffer);
+        void FinishShutdown();
 
         ui64 CalculateChecksum(const TRope::TIterator begin) {
             return CalculateChecksum(begin, SectorSize);

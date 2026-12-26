@@ -555,7 +555,17 @@ namespace NKikimr::NStorage {
 
         std::map<TVSlotId, TVDiskRecord> LocalVDisks;
         THashMap<TActorId, TVSlotId> VDiskIdByActor;
-        std::map<TVSlotId, ui64> SlayInFlight;
+        // The local record may disappear before direct I/O has drained.
+        std::map<TVSlotId, TActorId> DDiskBySlot;
+        struct TSlay {
+            TVDiskID VDiskId;
+            ui64 Round = 0;
+            bool Destroy = false;
+        };
+        std::map<TVSlotId, TSlay> SlayInFlight;
+        void IssueSlay(const TVSlotId& slot, TSlay& slay);
+        THashSet<ui32> PDisksWaitingForDDisks;
+        void TrySendPDiskRestart(ui32 pdiskId);
         // PDiskId -> is another restart required after the current restart.
         std::unordered_map<ui32, bool> PDiskRestartInFlight;
         TIntrusiveList<TVDiskRecord, TUnreportedMetricTag> VDisksWithUnreportedMetrics;
