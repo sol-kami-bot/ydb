@@ -18,9 +18,9 @@ Y_UNIT_TEST_SUITE(BridgePileUpdates) {
             {TBridgePileId::FromPileIndex(2), TPublic::PRIMARY},
         };
         UNIT_ASSERT(ApplyBridgePileUpdates(state, updates));
-        UNIT_ASSERT_VALUES_EQUAL(state.GetPerPileState(0), TState::DISCONNECTED);
-        UNIT_ASSERT_VALUES_EQUAL(state.GetPerPileState(1), TState::NOT_SYNCHRONIZED_2);
-        UNIT_ASSERT_VALUES_EQUAL(state.GetPerPileState(2), TState::SYNCHRONIZED);
+        UNIT_ASSERT(state.GetPerPileState(0) == TState::DISCONNECTED);
+        UNIT_ASSERT(state.GetPerPileState(1) == TState::NOT_SYNCHRONIZED_2);
+        UNIT_ASSERT(state.GetPerPileState(2) == TState::SYNCHRONIZED);
     }
 }
 
