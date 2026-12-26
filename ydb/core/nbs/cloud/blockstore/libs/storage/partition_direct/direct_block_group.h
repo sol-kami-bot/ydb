@@ -158,6 +158,9 @@ public:
         ITraceService* traceService,
         IPartitionDirectService* service) = 0;
 
+    // Fence restore and reconnect callbacks before releasing the service.
+    virtual NThreading::TFuture<void> Stop() = 0;
+
     virtual NThreading::TFuture<TDBGReadBlocksResponse> ReadBlocksFromDDisk(
         ui32 vChunkIndex,
         THostIndex hostIndex,

@@ -84,6 +84,8 @@ public:
         ITraceService* traceService,
         IPartitionDirectService* service) override;
 
+    NThreading::TFuture<void> Stop() override;
+
     NThreading::TFuture<TDBGReadBlocksResponse> ReadBlocksFromDDisk(
         ui32 vChunkIndex,
         THostIndex hostIndex,
@@ -319,6 +321,8 @@ private:
     TDirectBlockGroupCounters Counters;
 
     bool BlockedGenerationDetected = false;
+    bool Stopping = false;
+    THashMap<THostIndex, NThreading::TPromise<TListPBufferResponse>> PendingLists;
 
     // One-shot signal of the FIRST time the locked quorum was reached. Used
     // ONLY to gate the synchronous tablet start (wait for readiness before

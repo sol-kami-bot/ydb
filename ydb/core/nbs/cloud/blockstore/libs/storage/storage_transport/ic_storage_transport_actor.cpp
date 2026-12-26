@@ -89,8 +89,16 @@ void RejectRequestsForNode(
     for (auto it = map.begin(); it != map.end();) {
         auto& request = it->second;
         if (request->ServiceId.NodeId() == nodeId) {
-            NKikimrBlobStorage::NDDisk::TEvConnectResult record;
-            SetSessionBrokenError(record);
+            // PBuffer registration does not have a DDisk disconnect handler.
+            // Wake the connect waiter if the peer disappears during the RPC.
+            using TCredentials = NKikimrBlobStorage::NDDisk::TQueryCredentials;
+            if (request->Credentials.RequestKind ==
+                TCredentials::REQUEST_KIND_TO_PERSISTENT_BUFFER)
+            {
+                NKikimrBlobStorage::NDDisk::TEvConnectResult record;
+                SetSessionBrokenError(record);
+                request->ConnectPromise.SetValue(std::move(record));
+            }
             request->DisconnectPromise.SetValue(nodeId);
 
             map.erase(it++);
