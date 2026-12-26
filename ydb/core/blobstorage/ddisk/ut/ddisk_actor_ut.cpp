@@ -2039,10 +2039,8 @@ Y_UNIT_TEST_SUITE(TDDiskActorTest) {
     //
     // `preExistingChunkIds` – chunk IDs that were owned by the previous PB instance.
     // `oldUniqueId`         – the UniqueId that was used by the previous instance.
-    // `chunkData`           – maps chunkId -> raw bytes (ChunkSize) to return during restore reads.
-    TDiskHandle CreateDDiskWithRestoredChunkData(TTestContext& ctx, ui32 pdiskId, ui32 slotId,
-            const std::vector<ui32>& preExistingChunkIds, ui64 oldUniqueId,
-            const std::unordered_map<ui32, TString>& chunkData) {
+    TDiskHandle StartDDiskRestore(TTestContext& ctx, ui32 pdiskId, ui32 slotId,
+            const std::vector<ui32>& preExistingChunkIds, ui64 oldUniqueId) {
         const TActorId pdiskEdge = ctx.Runtime.AllocateEdgeActor(NodeId, __FILE__, __LINE__);
         const TActorId pdiskServiceId = MakeBlobStoragePDiskID(NodeId, pdiskId);
         ctx.Runtime.RegisterService(pdiskServiceId, pdiskEdge);
@@ -2145,6 +2143,58 @@ Y_UNIT_TEST_SUITE(TDDiskActorTest) {
             Owner);
         ctx.SendPDiskResponse(disk, *readLog, readLogReply.release());
 
+        return disk;
+    }
+
+    Y_UNIT_TEST(PersistentBufferRestoreReadError) {
+        TTestContext ctx;
+        const auto disk = StartDDiskRestore(ctx, 14, 1, {114000, 114001, 114002, 114003}, 1);
+        auto first = ctx.WaitPDiskRequest<NPDisk::TEvChunkReadRaw>(disk);
+        const auto creds = Connect(ctx, disk.PBServiceId, 55, 1);
+        SendToDDisk(ctx, disk.PBServiceId, new NDDisk::TEvListPersistentBuffer(creds));
+        auto info = SendToDDiskAndWait<NDDisk::TEvPersistentBufferInfo>(
+            ctx, disk.PBServiceId, new NDDisk::TEvGetPersistentBufferInfo());
+        UNIT_ASSERT_VALUES_EQUAL(info->Get()->PendingEvents, 1);
+
+        // Inject the direct I/O error at the common completion boundary. The
+        // failed buffer must never be interpreted as an empty chunk.
+        using TPart = NDDisk::TDDiskActor::TEvPrivate::TEvReadPersistentBufferPart;
+        ui32 completions = 0;
+        ctx.Runtime.FilterFunction = [&](ui32, std::unique_ptr<IEventHandle>& ev) {
+            if (ev->GetTypeRewrite() == TPart::EventType && ev->Get<TPart>()->IsRestore && ++completions == 1) {
+                ev->Get<TPart>()->Status = TReplyStatus::ERROR;
+                ev->Get<TPart>()->ErrorMessage = "test read error";
+            }
+            return true;
+        };
+        const TString zeros(TTestContext::ChunkSize, '\0');
+        ctx.SendPDiskResponse(disk, *first, new NPDisk::TEvChunkReadRawResult(TRope(zeros)));
+        for (ui32 i = 1; i < PersistentBufferInitChunks; ++i) {
+            auto read = ctx.WaitPDiskRequest<NPDisk::TEvChunkReadRaw>(disk);
+            ctx.SendPDiskResponse(disk, *read, new NPDisk::TEvChunkReadRawResult(TRope(zeros)));
+        }
+        auto list = WaitFromDDisk<NDDisk::TEvListPersistentBufferResult>(ctx);
+        AssertStatus(list, TReplyStatus::ERROR);
+        UNIT_ASSERT_STRING_CONTAINS(list->Get()->Record.GetErrorReason(), "test read error");
+        info = SendToDDiskAndWait<NDDisk::TEvPersistentBufferInfo>(
+            ctx, disk.PBServiceId, new NDDisk::TEvGetPersistentBufferInfo());
+        UNIT_ASSERT_VALUES_EQUAL(info->Get()->PendingEvents, 0);
+        UNIT_ASSERT_VALUES_EQUAL(completions, PersistentBufferInitChunks);
+        ctx.Runtime.FilterFunction = {};
+        auto connect = SendToDDiskAndWait<NDDisk::TEvConnectResult>(
+            ctx, disk.PBServiceId, new NDDisk::TEvConnect(creds));
+        AssertStatus(connect, TReplyStatus::ERROR);
+        auto write = std::make_unique<NDDisk::TEvWritePersistentBuffer>(
+            creds, NDDisk::TBlockSelector{7, 0, BlockSize}, 42, NDDisk::TWriteInstruction(0));
+        write->AddPayload(TRope(MakeData('Z', BlockSize)));
+        AssertStatus(SendToDDiskAndWait<NDDisk::TEvWritePersistentBufferResult>(
+            ctx, disk.PBServiceId, write.release()), TReplyStatus::ERROR);
+    }
+
+    TDiskHandle CreateDDiskWithRestoredChunkData(TTestContext& ctx, ui32 pdiskId, ui32 slotId,
+            const std::vector<ui32>& preExistingChunkIds, ui64 oldUniqueId,
+            const std::unordered_map<ui32, TString>& chunkData) {
+        const auto disk = StartDDiskRestore(ctx, pdiskId, slotId, preExistingChunkIds, oldUniqueId);
         // ── Step 3: TEvChunkReadRaw × preExistingChunkIds.size() ─────────────────
         // The PB actor issues a read for each pre-existing chunk to restore its contents.
         // Since the PB chunks already exist (from StartingPoints), no TEvChunkReserve is
