@@ -254,6 +254,49 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
         UNIT_ASSERT(!barrierAfterRestore.has_value());
     }
 
+    Y_UNIT_TEST_F(ShouldApplyHostChangesOnlyAfterEachCommit, TBaseFixture)
+    {
+        Init();
+        auto vchunk = std::make_shared<TVChunk>(
+            Runtime->GetActorSystem(0),
+            PartitionDirectService.get(),
+            VChunkConfig,
+            DirectBlockGroup,
+            3,
+            DefaultVChunkSize,
+            Counters);
+        vchunk->Start();
+
+        auto ready = NewPromise<void>();
+        auto wait = ready.GetFuture();
+        DirectBlockGroup->GetExecutor()->ExecuteSimple(
+            [vchunk, ready]() mutable
+            {
+                vchunk->SetHostState(0, EHostState::TemporaryOffline);
+                vchunk->SetHostState(0, EHostState::Online);
+                vchunk->SetHostState(1, EHostState::TemporaryOffline);
+                ready.SetValue();
+            });
+        wait.GetValue(TDuration::Seconds(10));
+
+        UNIT_ASSERT(ScheduledTasks.empty());
+        auto check = [&](TStringBuf enabled)
+        {
+            UNIT_ASSERT_STRING_CONTAINS(
+                AccessConfig(*vchunk).DebugPrint(),
+                enabled);
+        };
+        check("Enabled{+++++}");
+        CommitConfig();
+        check("Enabled{-++++}");
+        CommitConfig();
+        check("Enabled{+++++}");
+        CommitConfig();
+        check("Enabled{+-+++}");
+        UNIT_ASSERT(ConfigCommits.empty());
+        vchunk->Stop().GetValue(TDuration::Seconds(10));
+    }
+
     Y_UNIT_TEST_F(ShouldSwitchHostToTemporaryOfflineAndBack, TBaseFixture)
     {
         Init();
@@ -298,13 +341,7 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
             "H4+{Disabled,0,0};",
             AccessBlocksDirtyMap(*vchunk).DebugPrintDDiskState());
 
-        // Scheduled DBResponse.
-        // TODO replace with real DB response.
-        {
-            UNIT_ASSERT_VALUES_EQUAL(1, ScheduledTasks.size());
-            auto task = RunScheduledTasks();
-            task.Wait(TDuration::Seconds(10));
-        }
+        CommitConfig();
 
         // Config should be updated.
         UNIT_ASSERT_VALUES_EQUAL(
@@ -336,13 +373,7 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
             wait.GetValue(TDuration::Seconds(10));
         }
 
-        // Scheduled DBResponse.
-        // TODO replace with real DB response.
-        {
-            UNIT_ASSERT_VALUES_EQUAL(1, ScheduledTasks.size());
-            auto task = RunScheduledTasks();
-            task.Wait(TDuration::Seconds(10));
-        }
+        CommitConfig();
 
         // Config should be updated.
         UNIT_ASSERT_VALUES_EQUAL(
@@ -403,11 +434,7 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
             AccessBlocksDirtyMap(*vchunk).DebugPrintDDiskState(),
             "H5-{Disabled,0,0}");
 
-        {
-            UNIT_ASSERT_VALUES_EQUAL(1, ScheduledTasks.size());
-            auto task = RunScheduledTasks();
-            task.Wait(TDuration::Seconds(10));
-        }
+        CommitConfig();
 
         UNIT_ASSERT_VALUES_EQUAL(
             DirectBlockGroupHostCount + 1,
@@ -520,14 +547,7 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
             "H4+{Disabled,0,0};",
             AccessBlocksDirtyMap(*vchunk).DebugPrintDDiskState());
 
-        // Scheduled DBResponse.
-        // TODO replace with real DB response.
-        {
-            WaitScheduledTasks(1, TDuration::Seconds(10));
-            UNIT_ASSERT_VALUES_EQUAL(1, ScheduledTasks.size());
-            auto task = RunScheduledTasks();
-            task.Wait(TDuration::Seconds(10));
-        }
+        CommitConfig();
 
         // Config should be updated.
         UNIT_ASSERT_VALUES_EQUAL(
@@ -559,14 +579,7 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
             wait.GetValue(TDuration::Seconds(10));
         }
 
-        // Scheduled DBResponse.
-        // TODO replace with real DB response.
-        {
-            WaitScheduledTasks(1, TDuration::Seconds(10));
-            UNIT_ASSERT_VALUES_EQUAL(1, ScheduledTasks.size());
-            auto task = RunScheduledTasks();
-            task.Wait(TDuration::Seconds(10));
-        }
+        CommitConfig();
 
         // Config should be updated.
         UNIT_ASSERT_VALUES_EQUAL(
@@ -595,12 +608,7 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
         }
 
         // Waiting for the coping to be completed.
-        {
-            WaitScheduledTasks(1, TDuration::Seconds(10));
-            UNIT_ASSERT_VALUES_EQUAL(1, ScheduledTasks.size());
-            auto task = RunScheduledTasks();
-            task.Wait(TDuration::Seconds(10));
-        }
+        CommitConfig();
 
         // Config should be updated.
         UNIT_ASSERT_VALUES_EQUAL(

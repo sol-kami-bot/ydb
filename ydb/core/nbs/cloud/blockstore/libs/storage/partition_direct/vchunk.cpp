@@ -831,14 +831,16 @@ void TVChunk::UpdateConfig(
     PendingVChunkConfigs.push_back(TPendingVChunkConfig{
         .PrepareConfig = std::move(prepareConfig),
         .ApplyPersisted = std::move(applyPersisted)});
-    PersistNextPendingConfig();
+    if (PendingVChunkConfigs.size() == 1) {
+        PersistNextPendingConfig();
+    }
 }
 
 void TVChunk::PersistNextPendingConfig()
 {
     Y_ABORT_UNLESS(ExecutorThreadChecker.Check());
 
-    if (PendingVChunkConfigs.size() != 1) {
+    if (PendingVChunkConfigs.empty() || Stopped) {
         return;
     }
 
@@ -849,15 +851,17 @@ void TVChunk::PersistNextPendingConfig()
         pending.Config.GetVChunkIndex() == VChunkConfig.GetVChunkIndex());
     Y_ABORT_UNLESS(pending.Config.IsValid());
 
-    PartitionDirectService->UpdateVChunkConfig(pending.Config);
-
-    DirectBlockGroup->Schedule(
-        TDuration::Seconds(1),
-        [weakSelf = weak_from_this()]()
+    PartitionDirectService->UpdateVChunkConfig(
+        pending.Config,
+        [weakSelf = weak_from_this(), executor = Executor]()
         {
-            if (auto self = weakSelf.lock()) {
-                self->OnConfigPersisted();
-            }
+            executor->ExecuteSimple(
+                [weakSelf]()
+                {
+                    if (auto self = weakSelf.lock(); self && !self->Stopped) {
+                        self->OnConfigPersisted();
+                    }
+                });
         });
 }
 
