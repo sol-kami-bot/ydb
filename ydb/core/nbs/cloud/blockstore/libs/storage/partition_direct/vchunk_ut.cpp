@@ -98,6 +98,25 @@ struct TCopyCommitFixture: TBaseFixture
         UNIT_ASSERT(ConfigCommits.empty());
         UNIT_ASSERT(!AccessConfig(*VChunk).GetDisabledHosts().Get(3));
     }
+
+    void StopAndDrainCopyRead()
+    {
+        UNIT_ASSERT(WaitReadRequests(1, TDuration::Seconds(10)));
+        VChunk->Stop().GetValue(TDuration::Seconds(10));
+
+        // Stop drops the copier, but the mock still owns the read response.
+        // Release the read executor and its range lock while VChunk is alive.
+        auto drained = NewPromise<void>();
+        auto wait = drained.GetFuture();
+        DirectBlockGroup->GetExecutor()->ExecuteSimple(
+            [this, drained]() mutable
+            {
+                SetReadResult({.Error = MakeError(S_OK)}, false);
+                drained.SetValue();
+            });
+        wait.GetValue(TDuration::Seconds(10));
+        UNIT_ASSERT(WritePromises.empty());
+    }
 };
 
 }   // namespace
@@ -594,7 +613,46 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
         const auto watermark = AccessConfig(*VChunk).GetWatermark(0);
         UNIT_ASSERT(watermark);
         UNIT_ASSERT_VALUES_EQUAL(DefaultVChunkSize - CopyRangeSize, *watermark);
+
+        // Other commits must not bypass the delay. The retry only has to
+        // copy the last range, then wait for its own configuration commit.
+        UNIT_ASSERT(ReadPromises.empty());
+        UNIT_ASSERT_VALUES_EQUAL(1, ScheduledTasks.size());
+        UNIT_ASSERT(ScheduledTasks.front().Delay > TDuration::Zero());
+        RunScheduledTasks().GetValue(TDuration::Seconds(10));
+        UNIT_ASSERT(WaitReadRequests(1, TDuration::Seconds(10)));
+        SetReadResult({.Error = MakeError(S_OK)}, true);
+        UNIT_ASSERT(WaitWriteRequests(1, TDuration::Seconds(10)));
+        SetWriteResult({.Error = MakeError(S_OK)}, true);
+        CommitConfig();
+        UNIT_ASSERT(!AccessConfig(*VChunk).GetWatermark(0));
         VChunk->Stop().GetValue(TDuration::Seconds(10));
+    }
+
+    Y_UNIT_TEST_F(ShouldSkipCopyRetryAfterStop, TCopyCommitFixture)
+    {
+        StartLastCopyRange();
+        FinishCopyWithPendingCommits(1, EHostState::TemporaryOffline, E_FAIL);
+
+        UNIT_ASSERT_VALUES_EQUAL(1, ScheduledTasks.size());
+        VChunk->Stop().GetValue(TDuration::Seconds(10));
+        RunScheduledTasks().GetValue(TDuration::Seconds(10));
+        UNIT_ASSERT(ReadPromises.empty());
+        UNIT_ASSERT(ConfigCommits.empty());
+    }
+
+    Y_UNIT_TEST_F(ShouldSkipCopyRetryAfterReassignment, TCopyCommitFixture)
+    {
+        StartLastCopyRange();
+        FinishCopyWithPendingCommits(0, EHostState::Offline, E_FAIL);
+
+        // The new assignment already has one outstanding read. Firing the
+        // old retry must not replace its copier or start another read.
+        UNIT_ASSERT_VALUES_EQUAL(1, ScheduledTasks.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, ReadPromises.size());
+        RunScheduledTasks().GetValue(TDuration::Seconds(10));
+        UNIT_ASSERT_VALUES_EQUAL(1, ReadPromises.size());
+        StopAndDrainCopyRead();
     }
 
     Y_UNIT_TEST_F(ShouldIgnoreCopyFromPreviousAssignment, TCopyCommitFixture)
@@ -605,8 +663,7 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
         const auto watermark = AccessConfig(*VChunk).GetWatermark(0);
         UNIT_ASSERT(watermark);
         UNIT_ASSERT_VALUES_EQUAL(0, *watermark);
-        UNIT_ASSERT(WaitReadRequests(1, TDuration::Seconds(10)));
-        VChunk->Stop().GetValue(TDuration::Seconds(10));
+        StopAndDrainCopyRead();
     }
 
     Y_UNIT_TEST_F(ShouldSwitchHostToOfflineAndBack, TBaseFixture)

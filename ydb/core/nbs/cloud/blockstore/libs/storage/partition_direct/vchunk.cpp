@@ -977,33 +977,39 @@ void TVChunk::ApplyConfig()
         }
 
         BlocksDirtyMap.SetReadWatermark(hostIndex, *watermark);
-        auto newCopier = Copiers[hostIndex] =
-            std::make_shared<TDDiskDataCopier>(
-                ActorSystem,
-                PartitionDirectService,
-                VChunkConfig,
-                DirectBlockGroup,
-                &BlocksDirtyMap,
-                hostIndex);
-
-        LOG_INFO(
-            *ActorSystem,
-            NKikimrServices::NBS_PARTITION,
-            "%s Copier %s started",
-            LogTitle.GetWithTime().c_str(),
-            PrintHostIndex(hostIndex).c_str());
-
-        newCopier->Start().Subscribe(
-            [weakSelf = weak_from_this(),
-             hostIndex,
-             copier = std::weak_ptr(newCopier)]   //
-            (const TFuture<TDDiskDataCopier::EResult>& f)
-            {
-                if (auto self = weakSelf.lock()) {
-                    self->OnCopyComplete(hostIndex, copier, f.GetValue());
-                }
-            });
+        StartCopier(hostIndex);
     }
+}
+
+void TVChunk::StartCopier(THostIndex hostIndex)
+{
+    Y_ABORT_UNLESS(ExecutorThreadChecker.Check());
+
+    auto newCopier = Copiers[hostIndex] = std::make_shared<TDDiskDataCopier>(
+        ActorSystem,
+        PartitionDirectService,
+        VChunkConfig,
+        DirectBlockGroup,
+        &BlocksDirtyMap,
+        hostIndex);
+
+    LOG_INFO(
+        *ActorSystem,
+        NKikimrServices::NBS_PARTITION,
+        "%s Copier %s started",
+        LogTitle.GetWithTime().c_str(),
+        PrintHostIndex(hostIndex).c_str());
+
+    newCopier->Start().Subscribe(
+        [weakSelf = weak_from_this(),
+         hostIndex,
+         copier = std::weak_ptr(newCopier)]   //
+        (const TFuture<TDDiskDataCopier::EResult>& f)
+        {
+            if (auto self = weakSelf.lock()) {
+                self->OnCopyComplete(hostIndex, copier, f.GetValue());
+            }
+        });
 }
 
 void TVChunk::OnCopierStopped(
@@ -1035,6 +1041,29 @@ void TVChunk::OnCopyComplete(
         LogTitle.GetWithTime().c_str(),
         PrintHostIndex(hostIndex).c_str(),
         ToString(result).c_str());
+
+    if (result == TDDiskDataCopier::EResult::Error && !Stopped) {
+        // Keep the failed copier as the assignment token during backoff.
+        // Unrelated config commits must not trigger immediate retries.
+        DirectBlockGroup->Schedule(
+            TDuration::Seconds(1),
+            [weakSelf = weak_from_this(), hostIndex, copier]()
+            {
+                auto self = weakSelf.lock();
+                if (!self || self->Stopped) {
+                    return;
+                }
+
+                const auto* current = self->Copiers.FindPtr(hostIndex);
+                if (current && *current == copier.lock() &&
+                    self->VChunkConfig.GetWatermark(hostIndex))
+                {
+                    // Resume at the in-memory read watermark.
+                    self->StartCopier(hostIndex);
+                }
+            });
+        return;
+    }
 
     if (result != TDDiskDataCopier::EResult::Ok) {
         return;

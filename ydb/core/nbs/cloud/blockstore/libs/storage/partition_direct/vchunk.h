@@ -134,6 +134,7 @@ private:
         EHostState state) const;
     void ApplyConfig();
 
+    void StartCopier(THostIndex hostIndex);
     void OnCopierStopped(
         THostIndex hostIndex,
         TDDiskDataCopier::EResult result);
