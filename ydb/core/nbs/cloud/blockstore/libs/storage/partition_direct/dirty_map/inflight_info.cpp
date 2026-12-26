@@ -13,28 +13,28 @@ namespace NYdb::NBS::NBlockStore::NStorage::NPartitionDirect {
 
 TInflightInfo::TInflightInfo(
     IReadyQueue* readyQueues,
-    ui64 lsn,
+    TPBufferKey pBufferKey,
     size_t byteCount,
     THostIndex host)
     : State(EState::PBufferIncompleteWrite)
     , ReadyQueue(readyQueues)
-    , Lsn(lsn)
+    , PBufferKey(pBufferKey)
     , ByteCount(byteCount)
     , StartAt(TInstant::Now())
 {
     WriteRequested.Set(host);
     WriteConfirmed.Set(host);
-    ReadyQueue->Register(Lsn, IReadyQueue::EQueueType::Clone);
+    ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Clone);
     ApplyBytes(host, IReadyQueue::EPBufferCounter::Total, true);
 }
 
 TInflightInfo::TInflightInfo(
     IReadyQueue* readyQueue,
-    ui64 lsn,
+    TPBufferKey pBufferKey,
     size_t byteCount)
     : State(EState::PBufferPendingWrite)
     , ReadyQueue(readyQueue)
-    , Lsn(lsn)
+    , PBufferKey(pBufferKey)
     , ByteCount(byteCount)
     , StartAt(TInstant::Now())
 {
@@ -46,7 +46,7 @@ TInflightInfo::TInflightInfo(
 TInflightInfo::TInflightInfo(TInflightInfo&& other) noexcept
     : State(other.State)
     , ReadyQueue(other.ReadyQueue)
-    , Lsn(other.Lsn)
+    , PBufferKey(other.PBufferKey)
     , ByteCount(other.ByteCount)
     , StartAt(other.StartAt)
     , PBuffersLockCount(other.PBuffersLockCount)
@@ -94,7 +94,7 @@ void TInflightInfo::RestorePBuffer(THostIndex host)
         }
 
         SetState(EState::PBufferWritten);
-        ReadyQueue->Register(Lsn, IReadyQueue::EQueueType::Flush);
+        ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Flush);
     }
 }
 
@@ -111,7 +111,7 @@ void TInflightInfo::OnWritten(
     SetState(EState::PBufferWritten);
 
     ApplyBytes(WriteRequested, IReadyQueue::EPBufferCounter::Total, true);
-    ReadyQueue->Register(Lsn, IReadyQueue::EQueueType::Flush);
+    ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Flush);
 }
 
 TInflightInfo::EState TInflightInfo::GetState() const
@@ -132,26 +132,26 @@ TReadSource TInflightInfo::ReadMask() const
     switch (State) {
         case EState::PBufferPendingWrite:
             // The write is not acknowledged yet, so it is invisible to reads:
-            // read the pre-write data from DDisk (Lsn=0). Never blocks.
-            return {.Mask = THostMask::MakeAll(MaxHostCount), .Lsn = 0};
+            // read the pre-write data from DDisk (LSN 0). Never blocks.
+            return {.Mask = THostMask::MakeAll(MaxHostCount), .PBufferKey = {}};
 
         case EState::PBufferIncompleteWrite:
             // Reading will be possible only after receiving a quorum.
-            return {.Mask = THostMask::MakeEmpty(), .Lsn = 0};
+            return {.Mask = THostMask::MakeEmpty(), .PBufferKey = {}};
 
         case EState::PBufferWritten:
         case EState::PBufferFlushing:
             // The data is written to PBuffer, but not transferred to DDisk.
-            // Will read from confirmed PBuffer at this inflight's Lsn.
-            return {.Mask = WriteConfirmed, .Lsn = Lsn};
+            // Will read from confirmed PBuffer at this inflight's PBufferKey.
+            return {.Mask = WriteConfirmed, .PBufferKey = PBufferKey};
 
         case EState::PBufferFlushed:
         case EState::PBufferErasing:
         case EState::PBufferErased:
             // The data has already been transferred to DDisk.
-            // Will read from DDisks. Lsn=0 marks a DDisk read.
+            // Will read from DDisks. LSN 0 marks a DDisk read.
             // Filter out non-desired or fresh later.
-            return {.Mask = THostMask::MakeAll(MaxHostCount), .Lsn = 0};
+            return {.Mask = THostMask::MakeAll(MaxHostCount), .PBufferKey = {}};
     }
 }
 
@@ -204,7 +204,7 @@ void TInflightInfo::ConfirmFlush(THostIndex host)
     }
 
     if (State == EState::PBufferFlushed && PBuffersLockCount == 0) {
-        ReadyQueue->Register(Lsn, IReadyQueue::EQueueType::Erase);
+        ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Erase);
     }
 }
 
@@ -215,7 +215,7 @@ void TInflightInfo::FlushFailed(THostIndex host)
     Y_ABORT_UNLESS(!FlushConfirmed.Get(host));
 
     FlushRequested.Reset(host);
-    ReadyQueue->Register(Lsn, IReadyQueue::EQueueType::Flush);
+    ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Flush);
 }
 
 THostMask TInflightInfo::GetRequestedFlushes() const
@@ -260,7 +260,7 @@ void TInflightInfo::EraseFailed(THostIndex host)
     Y_ABORT_UNLESS(!EraseConfirmed.Get(host));
 
     EraseRequested.Reset(host);
-    ReadyQueue->Register(Lsn, IReadyQueue::EQueueType::Erase);
+    ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Erase);
 }
 
 THostMask TInflightInfo::GetEraseNeeded() const
@@ -301,7 +301,7 @@ void TInflightInfo::RemoveHosts(THostMask removed)
 
     // Register for erase if flush is done and PBuffers are not locked.
     if (State == EState::PBufferFlushed && PBuffersLockCount == 0) {
-        ReadyQueue->Register(Lsn, IReadyQueue::EQueueType::Erase);
+        ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Erase);
     }
 
     // Check if erase became complete after removing hosts.
@@ -319,7 +319,7 @@ void TInflightInfo::LockPBuffer()
     ++PBuffersLockCount;
 
     if (PBuffersLockCount == 1) {
-        ReadyQueue->UnRegister(Lsn);
+        ReadyQueue->UnRegister(PBufferKey);
         ApplyBytes(WriteConfirmed, IReadyQueue::EPBufferCounter::Locked, true);
     }
 }
@@ -337,9 +337,9 @@ void TInflightInfo::UnlockPBuffer()
         ApplyBytes(WriteConfirmed, IReadyQueue::EPBufferCounter::Locked, false);
 
         if (State == EState::PBufferWritten) {
-            ReadyQueue->Register(Lsn, IReadyQueue::EQueueType::Flush);
+            ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Flush);
         } else if (State == EState::PBufferFlushed) {
-            ReadyQueue->Register(Lsn, IReadyQueue::EQueueType::Erase);
+            ReadyQueue->Register(PBufferKey, IReadyQueue::EQueueType::Erase);
         }
     }
 }
