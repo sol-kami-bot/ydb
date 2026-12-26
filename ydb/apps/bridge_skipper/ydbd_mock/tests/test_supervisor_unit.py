@@ -175,6 +175,31 @@ class PidIdentityTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertFalse(supervisor.pid_alive(mine.pid), "down must stop the pile's own process")
 
+    def test_old_lab_cleanup_preserves_replacement_session(self):
+        parser = supervisor.build_parser()
+
+        def start(cluster, piles):
+            args = parser.parse_args(["up", "--fresh", "--piles", piles])
+            with mock.patch.object(cluster, "spawn"), mock.patch.object(
+                    cluster, "wait_responsive"), mock.patch.object(supervisor, "_print"):
+                supervisor.cmd_up(cluster, args)
+
+        for piles in ("pile1,pile2", "a,b"):
+            with self.subTest(piles=piles):
+                start(self.cluster, "pile1,pile2")
+                supervisor.cmd_down(supervisor.Cluster(self.run_dir), argparse.Namespace())
+                replacement = supervisor.Cluster(self.run_dir)
+                start(replacement, piles)
+                pile = replacement.piles()[0]
+                proc = self.spawn(*self.mock_argv(pile))
+                self.write_pid(pile, proc.pid)
+
+                supervisor.cmd_down(self.cluster, argparse.Namespace())
+                self.assertEqual(replacement.pid(pile), proc.pid)
+                self.assertTrue(replacement.alive(pile))
+                supervisor.cmd_down(replacement, argparse.Namespace())
+                self.assertFalse(supervisor.pid_alive(proc.pid))
+
     def test_legacy_duplicate_labels_allow_down_and_fresh_replacement(self):
         saved = self.cluster.path("topology.yaml")
         with open(saved, "w") as f:

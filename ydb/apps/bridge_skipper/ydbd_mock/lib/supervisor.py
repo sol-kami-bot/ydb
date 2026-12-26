@@ -115,6 +115,7 @@ class Cluster:
     def __init__(self, run_dir: typing.Optional[str] = None) -> None:
         self.run = os.path.abspath(run_dir or default_run_dir())
         self._topo: typing.Optional[Topology] = None
+        self._started_cluster_id: typing.Optional[str] = None
 
     # ----- paths -----
 
@@ -430,9 +431,10 @@ def _start_cluster(cluster: Cluster, args, topology: Topology) -> int:
     topology.save(cluster.path("topology.yaml"))
     with open(cluster.path("endpoint_map.json"), "w") as f:
         json.dump(topology.endpoint_map(), f, indent=2, sort_keys=True)
+    cluster_id = uuid.uuid4().hex
     with open(cluster.path("cluster.json"), "w") as f:
         json.dump({"argv_prefix": argv_prefix(), "log_level": args.log_level,
-                   "cluster_id": uuid.uuid4().hex}, f)
+                   "cluster_id": cluster_id}, f)
     cluster._save_macros([])
     cluster._topo = None
     with open(cluster.path("endpoint_manifest.json"), "w") as f:
@@ -460,6 +462,7 @@ def _start_cluster(cluster: Cluster, args, topology: Topology) -> int:
             proc.wait()
             _remove_pid_file(cluster, name)
         raise
+    cluster._started_cluster_id = cluster_id
     return 0
 
 
@@ -472,6 +475,20 @@ def _remove_pid_file(cluster: Cluster, pile: str) -> None:
 
 def cmd_down(cluster: Cluster, args) -> int:
     if not os.path.exists(cluster.path("topology.yaml")):
+        return 0
+    # Serialize with _start_cluster through the last PID removal. Lab cleanup must
+    # wait for a running command, even when a nonblocking journal lock would fail.
+    fd = os.open(cluster.run, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return _stop_cluster(cluster)
+    finally:
+        os.close(fd)
+
+
+def _stop_cluster(cluster: Cluster) -> int:
+    # A standalone down targets the current session. A lab owns only the one it started.
+    if cluster._started_cluster_id is not None and cluster._config().get("cluster_id") != cluster._started_cluster_id:
         return 0
     cluster = cluster.for_cleanup()
     piles = cluster.piles()
