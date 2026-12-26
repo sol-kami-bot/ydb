@@ -758,6 +758,7 @@ namespace NKikimr::NDDisk {
             std::optional<TString> ErrorMessage = std::nullopt;
 
             NHPTimer::STime StartTs{};
+            bool IsRead = false;
         };
 
         struct TPersistentBufferEraseInflight {
@@ -792,6 +793,7 @@ namespace NKikimr::NDDisk {
         TActorId PersistentBufferActorId;
         TActorId ParentDDiskId;
         STFUNC(StateWaitForPersistentBuffer);
+        void FailOutstandingReads();
         void FinishShutdown();
 
         ui64 CalculateChecksum(const TRope::TIterator begin) {

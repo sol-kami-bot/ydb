@@ -444,6 +444,21 @@ namespace NKikimr::NStorage {
 
         const TPDiskKey pdiskKey(LocalNodeId, pdiskId);
 
+        // A successful restart replaces the actor behind the service. A
+        // removed PDisk cannot carry these slays over to its replacement:
+        // FinishDestroyLocalPDisk erases both the restart and the slays.
+        // Invalidate old rounds even if another restart is already queued.
+        if (status == NKikimrProto::OK) {
+            const auto actorId = TActivationContext::ActorSystem()->LookupLocalService(
+                MakeBlobStoragePDiskID(LocalNodeId, pdiskId));
+            for (auto& [slot, slay] : SlayInFlight) {
+                if (slot.PDiskId == pdiskId) {
+                    slay.PDiskActorId = actorId;
+                    slay.Round = 0;
+                }
+            }
+        }
+
         if (requiresAnotherRestart) {
             auto it = LocalPDisks.find(pdiskKey);
             auto pdisk = it->second.Record;
@@ -453,7 +468,7 @@ namespace NKikimr::NStorage {
 
         // Replay even if a destroy already erased the local slot record.
         for (auto& [slot, slay] : SlayInFlight) {
-            if (slot.PDiskId == pdiskId && (!slay.Round || status == NKikimrProto::OK)) {
+            if (slot.PDiskId == pdiskId && !slay.Round) {
                 IssueSlay(slot, slay);
             }
         }

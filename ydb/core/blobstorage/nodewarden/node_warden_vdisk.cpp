@@ -587,8 +587,8 @@ namespace NKikimr::NStorage {
             return;
         }
         PoisonLocalVDisk(vdisk);
-        // A PDisk restart keeps its actor, but a replacement can reuse its
-        // service address. Pin delayed requests to the original actor.
+        // Pin delayed requests to a concrete actor. Only a successful
+        // restart of this PDisk may rebind them to a new actor.
         const auto pdisk = LocalPDisks.find({vslotId.NodeId, vslotId.PDiskId});
         const auto actorId = TActivationContext::ActorSystem()->LookupLocalService(
             MakeBlobStoragePDiskID(vslotId.NodeId, vslotId.PDiskId));

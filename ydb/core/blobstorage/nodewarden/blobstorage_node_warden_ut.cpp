@@ -1386,15 +1386,18 @@ Y_UNIT_TEST_SUITE(TBlobStorageWardenTest) {
                 continue;
             }
             runtime.Send(new IEventHandle(wardenId, disk, new TEvents::TEvGone()), 1);
+            auto target = pdisk;
             if (restart) {
                 runtime.WaitForEdgeActorEvent<TEvBlobStorage::TEvAskWardenRestartPDiskResult>(pdisk, false);
+                target = runtime.AllocateEdgeActor(1);
+                runtime.RegisterService(MakeBlobStoragePDiskID(1, slot.PDiskId), target);
                 runtime.WrapInActorContext(wardenId, [&](IActor* actor) {
                     auto& warden = *static_cast<TWarden*>(actor);
                     UNIT_ASSERT_VALUES_EQUAL(warden.SlayInFlight.at(slot).Round, 0);
                     warden.OnPDiskRestartFinished(slot.PDiskId, NKikimrProto::OK);
                 });
             }
-            const auto slay = runtime.WaitForEdgeActorEvent<NPDisk::TEvSlay>(pdisk);
+            const auto slay = runtime.WaitForEdgeActorEvent<NPDisk::TEvSlay>(target);
             UNIT_ASSERT_VALUES_EQUAL(slay->Get()->VSlotId, slot.VDiskSlotId);
         }
     }

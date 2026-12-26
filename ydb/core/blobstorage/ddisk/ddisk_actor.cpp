@@ -423,6 +423,59 @@ namespace {
         }
     }
 
+    void TDDiskActor::FailOutstandingReads() {
+        using TStatus = NKikimrBlobStorage::NDDisk::TReplyStatus;
+        // A sync peer tracks delivery, but once we accept a read it needs
+        // an explicit result even if the underlying I/O has not replied.
+        auto failQueued = [this](std::queue<TPendingEvent>& queue) {
+            while (!queue.empty()) {
+                const auto& ev = *queue.front().Ev;
+                if (ev.GetTypeRewrite() == TEv::EvRead) {
+                    SendReply(ev, std::make_unique<TEvReadResult>(TStatus::ERROR, "DDisk is stopping"));
+                } else if (ev.GetTypeRewrite() == TEv::EvReadPersistentBuffer) {
+                    SendReply(ev, std::make_unique<TEvReadPersistentBufferResult>(
+                        TStatus::ERROR, "PersistentBuffer is stopping"));
+                } else if (ev.GetTypeRewrite() == TEv::EvSync) {
+                    SendReply(ev, std::make_unique<TEvSyncResult>(TStatus::ERROR, "DDisk is stopping"));
+                }
+                queue.pop();
+            }
+        };
+        failQueued(PendingQueries);
+        failQueued(PendingPersistentBufferEvents);
+        for (auto& [_, chunks] : ChunkRefs) {
+            for (auto& [index, chunk] : chunks) {
+                failQueued(chunk.PendingEventsForChunk);
+            }
+        }
+
+        if (IsPersistentBufferActor) {
+            // Part completions are local messages, possibly still in our
+            // mailbox after Stop(). Reply once per reader, not per part.
+            for (auto it = PersistentBufferDiskOperationInflight.begin(); it != PersistentBufferDiskOperationInflight.end();) {
+                auto& [cookie, op] = *it++;
+                if (op.IsRead) {
+                    op.Status = TStatus::ERROR;
+                    op.ErrorMessage = "PersistentBuffer is stopping";
+                    ReplyReadPersistentBuffer(cookie);
+                }
+            }
+        } else {
+            // Submitted direct reads reply on the completion thread, which
+            // has already joined. Only unsubmitted and fallback reads remain.
+            for (auto& [_, pending] : ReadCallbacks) {
+                pending.Op->Reply(TActivationContext::ActorSystem(), TStatus::ERROR, "DDisk is stopping");
+            }
+            while (!DirectIoQueue.empty()) {
+                auto& op = DirectIoQueue.front();
+                if (op->GetOperationType() == NPDisk::TUringOperationBase::EREAD) {
+                    op->Reply(TActivationContext::ActorSystem(), TStatus::ERROR, "DDisk is stopping");
+                }
+                DirectIoQueue.pop();
+            }
+        }
+    }
+
     void TDDiskActor::FinishShutdown() {
 #if defined(__linux__)
         if (UringRouter) {
@@ -431,6 +484,8 @@ namespace {
             UringRouter.reset();
         }
 #endif
+        FailOutstandingReads();
+
         // A sync accepted before poison may still be waiting for a remote
         // read or a local completion. Its sender already saw delivery.
         using TStatus = NKikimrBlobStorage::NDDisk::TReplyStatus;

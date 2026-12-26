@@ -1199,6 +1199,48 @@ Y_UNIT_TEST_SUITE(TDDiskActorTest) {
         AssertStatus(syncResult, TReplyStatus::ERROR);
     }
 
+    Y_UNIT_TEST(SyncFailsWhenSourceStopsDuringRead) {
+        for (const bool fromBuffer : {false, true}) {
+            TTestContext ctx;
+            NDDisk::TPersistentBufferFormat format;
+            format.MaxInMemoryCache = 0; // force a read from PDisk
+            const auto source = ctx.CreateDDisk(10, 1, format);
+            const auto dest = ctx.CreateDDisk(11, 1);
+            const auto creds = Connect(ctx, fromBuffer ? source.PBServiceId : source.ServiceId, 50, 1);
+            const auto destCreds = Connect(ctx, dest.ServiceId, 50, 1);
+            const auto sourceId = MakeSyncSourceId(10, 1);
+            const NDDisk::TBlockSelector selector{7, 0, BlockSize};
+            const TString payload = MakeData('R', BlockSize);
+            auto sync = std::make_unique<NDDisk::TEvSync>(destCreds);
+            if (fromBuffer) {
+                auto write = std::make_unique<NDDisk::TEvWritePersistentBuffer>(
+                    creds, selector, 10, NDDisk::TWriteInstruction(0));
+                write->AddPayload(TRope(payload));
+                SendToDDisk(ctx, source.PBServiceId, write.release());
+                auto raw = ctx.WaitPDiskRequest<NPDisk::TEvChunkWriteRaw>(source);
+                ctx.SendPDiskResponse(source, *raw, new NPDisk::TEvChunkWriteRawResult(NKikimrProto::OK, ""));
+                AssertStatus(WaitFromDDisk<NDDisk::TEvWritePersistentBufferResult>(ctx), TReplyStatus::OK);
+                sync->AddSegmentFromPB(sourceId, *creds.DDiskInstanceGuid, selector, 10, 1);
+            } else {
+                auto write = std::make_unique<NDDisk::TEvWrite>(creds, selector, NDDisk::TWriteInstruction(0));
+                write->AddPayload(MakeAlignedRope(payload));
+                auto initial = DoWriteWithChunkAllocation(ctx, source, std::move(write),
+                    source.FirstChunkId + PersistentBufferInitChunks, 0, payload, true, true);
+                AssertStatus(initial.WriteResult, TReplyStatus::OK);
+                sync->AddSegmentFromDDisk(sourceId, *creds.DDiskInstanceGuid, selector);
+            }
+
+            SendToDDisk(ctx, dest.ServiceId, sync.release(), 456);
+            // Stop the source after delivery, before the PDisk reply.
+            auto read = ctx.WaitPDiskRequest<NPDisk::TEvChunkReadRaw>(source);
+            SendToDDisk(ctx, source.ServiceId, new TEvents::TEvPoison());
+            auto result = WaitFromDDisk<NDDisk::TEvSyncResult>(ctx);
+            AssertStatus(result, TReplyStatus::ERROR);
+            UNIT_ASSERT_VALUES_EQUAL(result->Cookie, 456);
+            ctx.SendPDiskResponse(source, *read, new NPDisk::TEvChunkReadRawResult(TRope(payload)));
+        }
+    }
+
     Y_UNIT_TEST(PoisonFailsAcceptedSyncWaitingForRead) {
         TTestContext ctx;
         const auto disk = ctx.CreateDDisk(10, 1);
