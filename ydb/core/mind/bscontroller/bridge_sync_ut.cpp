@@ -5,6 +5,25 @@
 namespace NKikimr::NBsController {
 
 Y_UNIT_TEST_SUITE(BridgeSync) {
+    Y_UNIT_TEST(WaitForSynchronizedSyncSource) {
+        using TCluster = NKikimrBridge::TClusterState;
+        using TGroup = NKikimrBridge::TGroupState;
+        TGroup group;
+        TBridgeInfo bridge;
+        for (auto state : {TCluster::NOT_SYNCHRONIZED_1, TCluster::SYNCHRONIZED, TCluster::NOT_SYNCHRONIZED_2}) {
+            bridge.Piles.emplace_back().State = state;
+            auto* pile = group.AddPile();
+            pile->SetGroupId(group.PileSize());
+            pile->SetStage(TGroup::SYNCED);
+        }
+        group.MutablePile(1)->SetStage(TGroup::BLOCKS);
+        UNIT_ASSERT(!FindBridgeSyncSource(group, bridge));
+        group.MutablePile(1)->SetStage(TGroup::SYNCED);
+        auto source = FindBridgeSyncSource(group, bridge);
+        UNIT_ASSERT(source);
+        UNIT_ASSERT_VALUES_EQUAL(source->GetRawId(), 2);
+    }
+
     Y_UNIT_TEST(NewBridgeGroupRequiresCurrentClusterState) {
         NKikimrBridge::TClusterState cluster;
         cluster.SetGeneration(8);

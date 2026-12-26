@@ -1,11 +1,23 @@
 #pragma once
 
-#include <ydb/core/protos/bridge.pb.h>
+#include <ydb/core/base/bridge.h>
 #include <ydb/library/actors/core/monotonic.h>
 
 #include <optional>
 
 namespace NKikimr::NBsController {
+
+inline std::optional<TGroupId> FindBridgeSyncSource(const NKikimrBridge::TGroupState& state, const TBridgeInfo& bridge) {
+    // New groups start at SYNCED even on piles that do not receive writes.
+    for (size_t i = 0; i < state.PileSize(); ++i) {
+        const auto& pile = state.GetPile(i);
+        if (pile.GetStage() == NKikimrBridge::TGroupState::SYNCED &&
+                bridge.GetPile(TBridgePileId::FromPileIndex(i))->State == NKikimrBridge::TClusterState::SYNCHRONIZED) {
+            return TGroupId::FromProto(&pile, &NKikimrBridge::TGroupState::TPile::GetGroupId);
+        }
+    }
+    return std::nullopt;
+}
 
 inline void FenceBridgeGroup(NKikimrBridge::TGroupState& group, const NKikimrBridge::TClusterState& cluster) {
     if (group.GetClusterStateGeneration() < cluster.GetGeneration()) {

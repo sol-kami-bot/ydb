@@ -591,18 +591,9 @@ void TBlobStorageController::ProcessSyncers(THashSet<TNodeId> nodesToUpdate) {
                 }
             }
 
-            // pick the pile to sync from
-            std::optional<TGroupId> sourceGroupId;
-            for (const auto& pile : state.GetPile()) {
-                if (pile.GetStage() == NKikimrBridge::TGroupState::SYNCED) {
-                    sourceGroupId.emplace(TGroupId::FromProto(&pile, &NKikimrBridge::TGroupState::TPile::GetGroupId));
-                    break;
-                }
-            }
+            const auto sourceGroupId = FindBridgeSyncSource(state, *BridgeInfo);
             if (!sourceGroupId) {
-                // can't find origin group
-                Y_DEBUG_ABORT();
-                continue;
+                continue; // retry when a synchronized source becomes available
             }
 
             // find available nodes
