@@ -29,6 +29,77 @@ std::optional<ui64> GetSafeBarrierOnExecutor(
     return future.GetValue(TDuration::Seconds(10));
 }
 
+struct TCopyCommitFixture: TBaseFixture
+{
+    std::shared_ptr<TVChunk> VChunk;
+
+    void StartLastCopyRange()
+    {
+        Init();
+
+        // No spare host can take over when H0 goes offline.
+        VChunkConfig.DisableHost(3);
+        VChunkConfig.SetWatermark(0, DefaultVChunkSize - CopyRangeSize);
+        DirectBlockGroup->ReadBlocksFromDDiskHandler = [&](const auto&...)
+        {
+            auto promise = NewPromise<TDBGReadBlocksResponse>();
+            auto future = promise.GetFuture();
+            auto guard = TGuard(PromisesGuard);
+            ReadPromises.push_back(std::move(promise));
+            return future;
+        };
+        DirectBlockGroup->WriteBlocksToDDiskHandler = [&](const auto&...)
+        {
+            auto promise = NewPromise<TDBGWriteBlocksResponse>();
+            auto future = promise.GetFuture();
+            auto guard = TGuard(PromisesGuard);
+            WritePromises.push_back(std::move(promise));
+            return future;
+        };
+
+        VChunk = std::make_shared<TVChunk>(
+            Runtime->GetActorSystem(0),
+            PartitionDirectService.get(),
+            VChunkConfig,
+            DirectBlockGroup,
+            3,
+            DefaultVChunkSize,
+            Counters);
+        VChunk->Start();
+        DirectBlockGroup->GetExecutor()->ExecuteSimple(
+            [this] { VChunk->SetHostState(4, EHostState::TemporaryOffline); });
+        CommitConfig();
+
+        UNIT_ASSERT(WaitReadRequests(1, TDuration::Seconds(10)));
+        SetReadResult({.Error = MakeError(S_OK)}, true);
+        UNIT_ASSERT(WaitWriteRequests(1, TDuration::Seconds(10)));
+    }
+
+    void
+    FinishCopyWithPendingCommits(THostIndex host, EHostState state, ui32 code)
+    {
+        auto ready = NewPromise<void>();
+        auto wait = ready.GetFuture();
+        DirectBlockGroup->GetExecutor()->ExecuteSimple(
+            [this, host, state, code, ready]() mutable
+            {
+                VChunk->SetHostState(host, state);
+                VChunk->SetHostState(host, EHostState::Online);
+                SetWriteResult({.Error = MakeError(code)}, false);
+                // Skipping the completion must not stall later changes.
+                VChunk->SetHostState(3, EHostState::Online);
+                ready.SetValue();
+            });
+        wait.GetValue(TDuration::Seconds(10));
+
+        CommitConfig();
+        CommitConfig();
+        CommitConfig();
+        UNIT_ASSERT(ConfigCommits.empty());
+        UNIT_ASSERT(!AccessConfig(*VChunk).GetDisabledHosts().Get(3));
+    }
+};
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -513,6 +584,29 @@ Y_UNIT_TEST_SUITE(TVChunkTest)
             AccessConfig(*vchunk).GetHostCount());
         UNIT_ASSERT(ConfigCommits.empty());
         vchunk->Stop().GetValue(TDuration::Seconds(10));
+    }
+
+    Y_UNIT_TEST_F(ShouldKeepWatermarkOnCopyWriteError, TCopyCommitFixture)
+    {
+        StartLastCopyRange();
+        FinishCopyWithPendingCommits(1, EHostState::TemporaryOffline, E_FAIL);
+
+        const auto watermark = AccessConfig(*VChunk).GetWatermark(0);
+        UNIT_ASSERT(watermark);
+        UNIT_ASSERT_VALUES_EQUAL(DefaultVChunkSize - CopyRangeSize, *watermark);
+        VChunk->Stop().GetValue(TDuration::Seconds(10));
+    }
+
+    Y_UNIT_TEST_F(ShouldIgnoreCopyFromPreviousAssignment, TCopyCommitFixture)
+    {
+        StartLastCopyRange();
+        FinishCopyWithPendingCommits(0, EHostState::Offline, S_OK);
+
+        const auto watermark = AccessConfig(*VChunk).GetWatermark(0);
+        UNIT_ASSERT(watermark);
+        UNIT_ASSERT_VALUES_EQUAL(0, *watermark);
+        UNIT_ASSERT(WaitReadRequests(1, TDuration::Seconds(10)));
+        VChunk->Stop().GetValue(TDuration::Seconds(10));
     }
 
     Y_UNIT_TEST_F(ShouldSwitchHostToOfflineAndBack, TBaseFixture)
