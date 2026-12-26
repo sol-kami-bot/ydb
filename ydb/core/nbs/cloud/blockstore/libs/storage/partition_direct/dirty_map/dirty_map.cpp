@@ -452,6 +452,29 @@ TReadHint TBlocksDirtyMap::MakeReadHint(TBlockRange64 range)
     return result;
 }
 
+bool TBlocksDirtyMap::HasOlderUnflushedOverlap(
+    ui64 lsn,
+    TBlockRange64 range)
+{
+    bool found = false;
+    Inflight.EnumerateOverlapping(
+        range,
+        [&](TInflightMap::TFindItem& overlap)
+        {
+            const auto state = overlap.Value.GetState();
+            const bool onDDisk =
+                state == TInflightInfo::EState::PBufferFlushed ||
+                state == TInflightInfo::EState::PBufferErasing ||
+                state == TInflightInfo::EState::PBufferErased;
+            if (overlap.Key < lsn && !onDDisk) {
+                found = true;
+                return TInflightMap::EEnumerateContinuation::Stop;
+            }
+            return TInflightMap::EEnumerateContinuation::Continue;
+        });
+    return found;
+}
+
 TFlushHints TBlocksDirtyMap::MakeFlushHint(size_t batchSize)
 {
     TFlushHints result;
@@ -473,6 +496,13 @@ TFlushHints TBlocksDirtyMap::MakeFlushHint(size_t batchSize)
         auto item = Inflight.GetValue(lsn);
         Y_ABORT_UNLESS(item);
         auto& val = item->Value;
+
+        // Different source hosts can complete their sync requests out of
+        // order. Keep the newer write queued until the older one is durable.
+        if (HasOlderUnflushedOverlap(lsn, item->Range)) {
+            ReadyToFlush.insert(lsn);
+            continue;
+        }
 
         if (InflightDDiskReads.HasOverlaps(item->Range)) {
             // Can't flush to DDisk during reading from overlapped range.

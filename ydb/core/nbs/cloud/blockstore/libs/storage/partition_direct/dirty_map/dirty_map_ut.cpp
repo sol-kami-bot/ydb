@@ -942,11 +942,19 @@ Y_UNIT_TEST_SUITE(TDirtyMapTest)
 
         auto flushHint = dirtyMap.MakeFlushHint(3);
         UNIT_ASSERT_VALUES_EQUAL(
-            "H0->H0:123[10..19],124[95..104],125[100..109];"
-            "H0->H3:123[10..19],124[95..104],125[100..109];"
-            "H1->H1:123[10..19],124[95..104],125[100..109];"
+            "H0->H0:123[10..19],124[95..104];"
+            "H0->H3:123[10..19],124[95..104];"
+            "H1->H1:123[10..19],124[95..104];"
             "H2->H2:123[10..19],124[95..104];",
             flushHint.DebugPrint());
+        for (const auto& [route, hint]: flushHint.GetAllHints()) {
+            dirtyMap.FlushFinished(route, MakeLsnVector(hint.Segments), {});
+        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            "H0->H0:125[100..109];"
+            "H0->H3:125[100..109];"
+            "H1->H1:125[100..109];",
+            dirtyMap.MakeFlushHint(1).DebugPrint());
     }
 
     Y_UNIT_TEST(ShouldBlockFlushOverWriteWatermark)
@@ -989,10 +997,58 @@ Y_UNIT_TEST_SUITE(TDirtyMapTest)
 
         auto flushHint = dirtyMap.MakeFlushHint(3);
         UNIT_ASSERT_VALUES_EQUAL(
-            "H0->H0:123[10..19],124[95..104],125[100..109];"
-            "H1->H1:123[10..19],124[95..104],125[100..109];"
+            "H0->H0:123[10..19],124[95..104];"
+            "H1->H1:123[10..19],124[95..104];"
             "H2->H2:123[10..19],124[95..104];",
             flushHint.DebugPrint());
+        for (const auto& [route, hint]: flushHint.GetAllHints()) {
+            dirtyMap.FlushFinished(route, MakeLsnVector(hint.Segments), {});
+        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            "H0->H0:125[100..109];"
+            "H1->H1:125[100..109];",
+            dirtyMap.MakeFlushHint(1).DebugPrint());
+    }
+
+    Y_UNIT_TEST(ShouldSerializeOverlappingFlushesAcrossRetries)
+    {
+        const auto config = MakeTestVChunkConfig();
+        TBlocksDirtyMap dirtyMap(
+            config,
+            DefaultBlockSize,
+            DefaultVChunkSize / DefaultBlockSize);
+        const auto range = TBlockRange64::WithLength(10, 10);
+        const auto disjoint = TBlockRange64::WithLength(20, 10);
+        const auto hosts = MakePrimaryHosts();
+
+        dirtyMap.RegisterInflightWrite(10, range);
+        dirtyMap.RegisterInflightWrite(20, range);
+        dirtyMap.WriteFinished(20, range, hosts, hosts);
+        dirtyMap.RegisterInflightWrite(30, disjoint);
+        dirtyMap.WriteFinished(30, disjoint, hosts, hosts);
+
+        auto checkBatch = [](const TFlushHints& hints, ui64 expected) {
+            UNIT_ASSERT(!hints.Empty());
+            for (const auto& [route, hint]: hints.GetAllHints()) {
+                Y_UNUSED(route);
+                UNIT_ASSERT_VALUES_EQUAL(1, hint.Segments.size());
+                UNIT_ASSERT_VALUES_EQUAL(expected, hint.Segments.front().Lsn);
+            }
+        };
+        checkBatch(dirtyMap.MakeFlushHint(1), 30);
+        dirtyMap.WriteFinished(10, range, hosts, hosts);
+        auto older = dirtyMap.MakeFlushHint(1);
+        checkBatch(older, 10);
+        UNIT_ASSERT(dirtyMap.MakeFlushHint(1).Empty());
+        for (const auto& [route, hint]: older.GetAllHints()) {
+            dirtyMap.FlushFinished(route, {}, MakeLsnVector(hint.Segments));
+        }
+        auto retry = dirtyMap.MakeFlushHint(1);
+        checkBatch(retry, 10);
+        for (const auto& [route, hint]: retry.GetAllHints()) {
+            dirtyMap.FlushFinished(route, MakeLsnVector(hint.Segments), {});
+        }
+        checkBatch(dirtyMap.MakeFlushHint(1), 20);
     }
 
     Y_UNIT_TEST(ShouldLockPBuffer)
