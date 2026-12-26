@@ -575,6 +575,18 @@ void TBlobStorageController::ProcessSyncers(THashSet<TNodeId> nodesToUpdate) {
                 continue; // this group is synced
             }
 
+            // The cluster state can arrive before the transaction resetting the dynamic group has committed.
+            if (StorageConfig) {
+                const auto& syncStates = StorageConfig->GetClusterStateDetails().GetPileSyncState();
+                if (std::ranges::any_of(syncStates, [&](const auto& sync) {
+                    const auto id = TBridgePileId::FromProto(&sync,
+                        &NKikimrBridge::TClusterStateDetails::TPileSyncState::GetBridgePileId);
+                    return id.GetPileIndex() == pileIndex && pile.GetBecameUnsyncedGeneration() < sync.GetBecameUnsyncedGeneration();
+                })) {
+                    continue;
+                }
+            }
+
             // pick the pile to sync from
             std::optional<TGroupId> sourceGroupId;
             for (const auto& pile : state.GetPile()) {

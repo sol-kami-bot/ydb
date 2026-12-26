@@ -1,4 +1,7 @@
 #include <ydb/core/blobstorage/ut_blobstorage/lib/env.h>
+#include <ydb/core/blobstorage/bridge/proxy/bridge_proxy.h>
+#include <ydb/core/blobstorage/base/blobstorage_events.h>
+#include <ydb/core/protos/blobstorage_distributed_config.pb.h>
 
 namespace {
 
@@ -28,6 +31,76 @@ namespace {
 }
 
 Y_UNIT_TEST_SUITE(BridgeGet) {
+
+    Y_UNIT_TEST(WaitForClusterStateBeforeWriting) {
+        TEnvironmentSetup env{{
+            .NodeCount = 8,
+            .Erasure = TBlobStorageGroupType::Erasure4Plus2Block,
+        }};
+        env.CreateBoxAndPool(1, 1);
+        const ui32 groupId = env.GetGroups().front();
+        auto info = env.GetGroupInfo(groupId);
+        auto *state = info->Group.emplace().MutableBridgeGroupState();
+        state->SetClusterStateGeneration(8);
+        for (ui32 i : {1u, 2u}) {
+            auto *pile = state->AddPile();
+            pile->SetGroupId(groupId + i);
+            pile->SetGroupGeneration(3);
+            pile->SetStage(NKikimrBridge::TGroupState::SYNCED);
+        }
+
+        auto& runtime = env.Runtime;
+        const auto edge = runtime->AllocateEdgeActor(1, __FILE__, __LINE__);
+        const auto proxy = runtime->Register(CreateBridgeProxyActor(info), 1);
+        std::map<std::pair<ui32, ui32>, ui32> sent;
+        runtime->FilterFunction = [&](ui32, std::unique_ptr<IEventHandle>& ev) {
+            if (ev->Sender == proxy) {
+                switch (ev->GetTypeRewrite()) {
+                    case TEvNodeWardenQueryStorageConfig::EventType:
+                        return false; // supply the two snapshots explicitly
+                    case TEvBlobStorage::EvPut:
+                    case TEvBlobStorage::EvBlock:
+                    case TEvBlobStorage::EvCollectGarbage:
+                        ++sent[{ev->GetTypeRewrite(), GroupIDFromBlobStorageProxyID(ev->Recipient)}];
+                        return false;
+                }
+            }
+            return true;
+        };
+        auto configure = [&](ui64 generation) {
+            auto config = std::make_shared<NKikimrBlobStorage::TStorageConfig>();
+            auto *cluster = config->MutableClusterState();
+            cluster->SetGeneration(generation);
+            auto bridge = std::make_shared<TBridgeInfo>();
+            for (ui32 i : {0u, 1u}) {
+                auto& pile = bridge->Piles.emplace_back();
+                pile.BridgePileId = TBridgePileId::FromPileIndex(i);
+                pile.State = i == 1 && generation < 8 ? NKikimrBridge::TClusterState::NOT_SYNCHRONIZED_1
+                    : NKikimrBridge::TClusterState::SYNCHRONIZED;
+                cluster->AddPerPileState(pile.State);
+            }
+            bridge->SelfNodePile = bridge->PrimaryPile = &bridge->Piles.front();
+            runtime->Send(new IEventHandle(proxy, edge, new TEvNodeWardenStorageConfig(config, true, bridge)), 1);
+            env.Sim(TDuration::MilliSeconds(10));
+        };
+        configure(6);
+        runtime->Send(new IEventHandle(proxy, edge, new TEvBlobStorage::TEvPut(
+            TLogoBlobID(1, 1, 1, 0, 1, 0), TString("x"), TInstant::Max())), 1);
+        runtime->Send(new IEventHandle(proxy, edge, new TEvBlobStorage::TEvBlock(2, 1, TInstant::Max())), 1);
+        runtime->Send(new IEventHandle(proxy, edge, new TEvBlobStorage::TEvCollectGarbage(
+            3, 1, 1, 0, true, 1, 1, nullptr, nullptr, TInstant::Max(), true)), 1);
+        configure(7);
+        UNIT_ASSERT(sent.empty());
+        configure(8);
+        configure(8);
+        runtime->FilterFunction = {};
+        UNIT_ASSERT_VALUES_EQUAL(sent.size(), 6);
+        for (ui32 type : {TEvBlobStorage::EvPut, TEvBlobStorage::EvBlock, TEvBlobStorage::EvCollectGarbage}) {
+            for (ui32 i : {1u, 2u}) {
+                UNIT_ASSERT_VALUES_EQUAL(sent.at({type, groupId + i}), 1);
+            }
+        }
+    }
 
     Y_UNIT_TEST(PartRestorationAcrossBridge) {
         TEnvironmentSetup env{{
