@@ -43,6 +43,7 @@ struct TEvPrivate {
         EvReassignInactiveGroupsComplete,
         EvMoveDataComplete,
         EvCheckNamedResourceEstimates,
+        EvProcessPileDrains,
         EvEnd
     };
 
@@ -55,6 +56,8 @@ struct TEvPrivate {
             : TabletId(tablet.GetFullTabletId())
         {}
     };
+
+    struct TEvProcessPileDrains : TEventLocal<TEvProcessPileDrains, EvProcessPileDrains> {};
 
     struct TEvProcessBootQueue : TEventLocal<TEvProcessBootQueue, EvProcessBootQueue> {
         bool ProcessWaitQueue = false; // Only for use in tests

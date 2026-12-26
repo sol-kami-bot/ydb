@@ -60,9 +60,6 @@ public:
                 pileInfo.Drain = true;
                 db.Table<Schema::BridgePile>().Key(pileInfo.GetId()).Update<Schema::BridgePile::Drain>(true);
             }
-            if (pileInfo.Drain) {
-                Self->StartHiveDrain(pileId, TDrainSettings{.DownPolicy = NKikimrHive::EDrainDownPolicy::DRAIN_POLICY_NO_DOWN, .Forward = false});
-            }
         }
 
         for (auto* tablet : TabletsToRestart) {
@@ -75,6 +72,7 @@ public:
     }
 
     void Complete(const TActorContext&) override {
+        Self->ProcessPileDrains();
         YDB_LOG_DEBUG("THive::TTxUpdatePiles::Complete",
             {"logPrefix", GetLogPrefix()});
     }

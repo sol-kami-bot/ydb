@@ -67,6 +67,15 @@ public:
             NIceDb::TNiceDb db(txc.DB);
             const TInstant now = TActivationContext::Now();
             if (Status == TEvLocal::TEvTabletStatus::StatusOk) {
+                // A late status from the old primary must not revive an instance rejected during resync.
+                if (Self->BridgeInfo && tablet->IsLeader() && !tablet->AsLeader().IsLockedToActor()
+                        && !tablet->IsPresentOnLocal(Local)) {
+                    const auto* source = Self->FindNode(Local.NodeId());
+                    if (source && !tablet->GetNodeFilter().IsAllowedPile(source->BridgePileId)) {
+                        SideEffects.Send(Local, new TEvLocal::TEvStopTablet(tablet->GetFullTabletId(), Generation));
+                        return true;
+                    }
+                }
                 if (tablet->BootTime != TInstant()) {
                     TDuration startTime = now - tablet->BootTime;
                     if (startTime > TDuration::Seconds(30)) {

@@ -8,6 +8,8 @@ struct TBridgePileInfo {
     bool IsPrimary = false;
     bool IsPromoted = false;
     bool Drain = false;
+    THiveDrain* DrainActor = nullptr;
+    bool DrainRetry = false;
     TVector<TActorId> DrainInitiators; // Currently always empty
 
     std::unordered_set<TNodeId> Nodes;
