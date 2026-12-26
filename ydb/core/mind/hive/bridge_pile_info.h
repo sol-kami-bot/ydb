@@ -11,8 +11,8 @@ struct TBridgePileInfo {
     THiveDrain* DrainActor = nullptr;
     bool DrainRetry = false;
     bool DrainRetryScheduled = false;
-    // Only moves inherited from a previous Hive incarnation. The live actor tracks its own kicks.
-    std::unordered_set<TTabletId> RecoveringLeaders;
+    // The replacement can still be starting after a drain timeout or Hive restart.
+    std::unordered_set<TTabletId> MovingLeaders;
     TVector<TActorId> DrainInitiators; // Currently always empty
 
     TBridgePileInfo(const TBridgeInfo::TPile& wardenPileInfo)

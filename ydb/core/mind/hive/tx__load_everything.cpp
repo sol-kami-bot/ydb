@@ -501,7 +501,7 @@ public:
                 if (tablet.DrainSourcePile && !tablet.NodeId) {
                     auto it = Self->BridgePiles.find(tablet.DrainSourcePile);
                     if (it != Self->BridgePiles.end() && it->second.Drain) {
-                        it->second.RecoveringLeaders.insert(tabletId);
+                        it->second.MovingLeaders.insert(tabletId);
                     }
                 }
                 tablet.KnownGeneration = tabletRowset.GetValue<Schema::Tablet::KnownGeneration>();

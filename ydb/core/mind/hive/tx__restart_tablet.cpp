@@ -45,10 +45,7 @@ public:
                     {"preferredNodeId", PreferredNodeId});
             }
             if (!tablet->IsStopped()) {
-                if (tablet->IsStarting() && tablet->BootTime != TInstant()) {
-                    Self->UpdateCounterTabletsStarting(-1);
-                    tablet->BootTime = {};
-                }
+                tablet->CancelPendingStart();
                 NIceDb::TNiceDb db(txc.DB);
                 if (tablet->Node != nullptr) {
                     if (tablet->IsLeader()) {
@@ -56,6 +53,7 @@ public:
                         db.Table<Schema::Tablet>().Key(leader.Id).Update<Schema::Tablet::LeaderNode>(0);
                         if (DrainSource && tablet->Node->BridgePileId == DrainSource) {
                             leader.DrainSourcePile = DrainSource;
+                            Self->GetPile(DrainSource).MovingLeaders.insert(leader.Id);
                             db.Table<Schema::Tablet>().Key(leader.Id).Update<Schema::Tablet::DrainSourcePile>(DrainSource.GetLocalDb());
                         }
                     } else {

@@ -89,7 +89,16 @@ protected:
 
     bool CanKickNextTablet() const {
         ui32 inFlight = Settings.DrainInFlight ? Settings.DrainInFlight : Hive->GetDrainInflight();
-        return NextKick != Tablets.end() && KickInFlight < inFlight;
+        if (NextKick == Tablets.end() || KickInFlight >= inFlight) {
+            return false;
+        }
+        // A postponed boot may notify the actor before the leader is running.
+        if (const auto* id = std::get_if<TBridgePileId>(&Target)) {
+            if (const auto* pile = Hive->FindPile(*id); pile && pile->MovingLeaders.size() >= inFlight) {
+                return false;
+            }
+        }
+        return true;
     }
 
     void KickNextTablet() {
@@ -326,7 +335,8 @@ void THive::FinishPileMove(TLeaderTabletInfo& leader, NIceDb::TNiceDb& db) {
     if (const auto id = std::exchange(leader.DrainSourcePile, TBridgePileId{})) {
         db.Table<Schema::Tablet>().Key(leader.Id).UpdateToNull<Schema::Tablet::DrainSourcePile>();
         auto it = BridgePiles.find(id);
-        if (it != BridgePiles.end() && it->second.RecoveringLeaders.erase(leader.Id)) {
+        if (it != BridgePiles.end() && it->second.MovingLeaders.erase(leader.Id)
+                && it->second.MovingLeaders.empty() && !it->second.DrainActor && it->second.Drain) {
             ProcessPileDrains();
         }
     }
@@ -336,13 +346,13 @@ void THive::StartPileDrain(TBridgePileInfo& pile) {
     if (!pile.Drain || pile.DrainActor || IsPrimaryPile(pile.Id)) {
         return;
     }
-    // A restart drops the actor's KickInFlight. Wait for the interrupted batch before
+    // A timeout or restart drops the actor's KickInFlight. Wait for the interrupted batch before
     // starting another one, even if the old Local has not yet received StopTablet.
-    std::erase_if(pile.RecoveringLeaders, [&](TTabletId id) {
+    std::erase_if(pile.MovingLeaders, [&](TTabletId id) {
         const auto* leader = FindTablet(id);
         return !leader || !leader->IsReadyToWork() || leader->DrainSourcePile != pile.Id;
     });
-    if (!pile.RecoveringLeaders.empty()) {
+    if (!pile.MovingLeaders.empty()) {
         SchedulePileDrainRetry(pile);
         return;
     }
@@ -361,6 +371,14 @@ void THive::StartPileDrain(TBridgePileInfo& pile) {
 bool THive::HasTabletsToDrain(TBridgePileId pileId) const {
     if (!BridgeInfo || IsPrimaryPile(pileId)) {
         return false;
+    }
+    if (const auto* pile = FindPile(pileId)) {
+        for (TTabletId id : pile->MovingLeaders) {
+            auto it = Tablets.find(id);
+            if (it != Tablets.end() && it->second.IsReadyToWork() && it->second.DrainSourcePile == pileId) {
+                return true;
+            }
+        }
     }
     for (const auto& [nodeId, node] : Nodes) {
         if (node.BridgePileId != pileId) {

@@ -62,6 +62,7 @@ public:
         }
 
         for (auto* tablet : TabletsToRestart) {
+            tablet->CancelPendingStart();
             tablet->BecomeStopped();
             if (tablet->IsReadyToBoot()) {
                 tablet->InitiateBoot();

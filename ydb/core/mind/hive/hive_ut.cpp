@@ -11399,6 +11399,89 @@ Y_UNIT_TEST_SUITE(THiveTest) {
         observer.Remove();
     }
 
+    Y_UNIT_TEST(TestBridgeDrainTimeoutKeepsInflightLimit) {
+        TTestBasicRuntime runtime(2, false);
+        TDummyBridge bridge(runtime);
+        Setup(runtime, true, 1, [](TAppPrepare& app) {
+            app.HiveConfig.SetDrainInflight(1);
+            app.HiveConfig.SetEnableFastTabletMove(false);
+        });
+        const ui64 hiveTablet = MakeDefaultHiveID();
+        const ui64 testerTablet = MakeTabletID(false, 1);
+        const auto sender = runtime.AllocateEdgeActor(0);
+        CreateTestBootstrapper(runtime, CreateTestTabletInfo(hiveTablet, TTabletTypes::Hive), &CreateDefaultHive);
+        MakeSureTabletIsUp(runtime, hiveTablet, 0);
+        auto hive = GetHiveActor(runtime, hiveTablet);
+        bridge.Subscribe(hive);
+        runtime.EnableScheduleForActor(hive);
+        THashSet<ui64> tablets;
+        for (ui32 i = 0; i < 3; ++i) {
+            const auto id = SendCreateTestTablet(runtime, hiveTablet, testerTablet,
+                MakeHolder<TEvHive::TEvCreateTablet>(testerTablet, 100500 + i, TTabletTypes::Dummy, BINDED_CHANNELS), 0, true);
+            MakeSureTabletIsUp(runtime, id, 0);
+            AssertTabletStartedOnNode(runtime, id, 0);
+            tablets.insert(id);
+        }
+
+        TBlockEvents<NHive::TEvPrivate::TEvRestartComplete> completed(runtime);
+        bridge.Promote(1);
+        UNIT_ASSERT(WaitUntil(runtime, [&] { return !completed.empty(); }));
+        const auto drain = completed.front()->GetRecipientRewrite();
+        TBlockEvents<TEvLocal::TEvBootTablet> boots(runtime, [&](const auto& ev) {
+            return tablets.contains(ev->Get()->Record.GetInfo().GetTabletID());
+        });
+        completed.Stop().Unblock();
+        UNIT_ASSERT(WaitUntil(runtime, [&] { return !boots.empty(); }));
+
+        // Expire the first actor during the second move. The retry must not start the third.
+        bool retried = false;
+        auto observer = runtime.AddObserver<NHive::TEvPrivate::TEvProcessPileDrains>([&](auto&& ev) {
+            if (ev->Get()->RetryPile == TBridgePileId::FromPileIndex(0)) {
+                retried = true;
+            }
+        });
+        runtime.Send(new IEventHandle(drain, sender, new TEvents::TEvWakeup()), drain.NodeId() - runtime.GetNodeId(0), true);
+        UNIT_ASSERT(WaitUntil(runtime, [&] { return retried; }));
+        observer.Remove();
+        runtime.SimulateSleep(TDuration::Seconds(1));
+        UNIT_ASSERT_VALUES_EQUAL(boots.size(), 1);
+        UNIT_ASSERT(IsPileDrainPersisted(runtime, hiveTablet, sender, 0));
+        boots.Stop().Unblock();
+        UNIT_ASSERT(WaitUntil(runtime, [&] {
+            for (ui64 id : tablets) {
+                if (GetHiveTabletInfo(runtime, hiveTablet, id, sender).GetNodeID() != runtime.GetNodeId(1)) {
+                    return false;
+                }
+            }
+            return !IsPileDrainPersisted(runtime, hiveTablet, sender, 0);
+        }));
+    }
+
+    Y_UNIT_TEST(TestBridgeDisconnectDuringStart) {
+        TTestBasicRuntime runtime(2, false);
+        TDummyBridge bridge(runtime);
+        Setup(runtime, true);
+        const ui64 hiveTablet = MakeDefaultHiveID();
+        const ui64 testerTablet = MakeTabletID(false, 1);
+        CreateTestBootstrapper(runtime, CreateTestTabletInfo(hiveTablet, TTabletTypes::Hive), &CreateDefaultHive);
+        MakeSureTabletIsUp(runtime, hiveTablet, 0);
+        bridge.Subscribe(GetHiveActor(runtime, hiveTablet));
+        TBlockEvents<TEvLocal::TEvBootTablet> boots(runtime, [&](const auto& ev) {
+            return ev->GetRecipientRewrite().NodeId() == runtime.GetNodeId(0);
+        });
+        const auto id = SendCreateTestTablet(runtime, hiveTablet, testerTablet,
+            MakeHolder<TEvHive::TEvCreateTablet>(testerTablet, 100500, TTabletTypes::Dummy, BINDED_CHANNELS), 0, false);
+        UNIT_ASSERT(WaitUntil(runtime, [&] { return !boots.empty(); }));
+        UNIT_ASSERT_VALUES_EQUAL(GetSimpleCounter(runtime, hiveTablet, NHive::COUNTER_TABLETS_STARTING), 1);
+        bridge.Disconnect(0);
+        MakeSureTabletIsUp(runtime, id, 0);
+        AssertTabletStartedOnNode(runtime, id, 1);
+        UNIT_ASSERT(WaitUntil(runtime, [&] {
+            return GetSimpleCounter(runtime, hiveTablet, NHive::COUNTER_TABLETS_STARTING) == 0;
+        }));
+        boots.clear();
+    }
+
     Y_UNIT_TEST(TestBridgeRestartBeforeLeaderStop) {
         TTestBasicRuntime runtime(2, false);
         TDummyBridge bridge(runtime);
