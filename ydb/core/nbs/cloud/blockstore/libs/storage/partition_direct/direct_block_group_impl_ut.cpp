@@ -132,6 +132,60 @@ Y_UNIT_TEST_SUITE(TDirectBlockGroupTest)
         UNIT_ASSERT(initialReady.HasValue());
     }
 
+    Y_UNIT_TEST_F(ShouldRejectRestoreOnPBufferConnectError, TDBGFixture)
+    {
+        auto executor = MakeExecutor();
+        auto transport = std::make_unique<TStorageTransportMock>();
+        TVector<TStorageTransportMock::TConnectPromise> connects;
+        for (const auto& id: transport->GetPBufferIds()) {
+            connects.push_back(
+                transport->SetPendingConnect(EConnectionType::PBuffer, id));
+        }
+        auto dbg = MakeDirectBlockGroup(executor, std::move(transport));
+        auto ready = RunAndGetInitialReady(dbg);
+        DrainExecutor(executor);
+
+        connects[0].SetValue(TStorageTransportMock::MakeConnectResult(
+            1,
+            TStorageTransportMock::TReplyStatus::ERROR));
+        ResolveConnects(connects, 1, 3);
+        DrainExecutor(executor);
+        UNIT_ASSERT(!ready.HasValue());
+
+        ResolveConnects(connects, 3, connects.size());
+        ready.GetValue(WaitTimeout);
+        for (ui32 index: {0u, 1u}) {
+            auto restore = RunOnExecutor(
+                executor,
+                [dbg, index] { return dbg->RestoreDBGPBuffers(index); });
+            UNIT_ASSERT_VALUES_UNEQUAL(S_OK, GetResponse(restore).Error.GetCode());
+        }
+    }
+
+    Y_UNIT_TEST_F(ShouldRejectRestoreOnEmptyListError, TDBGFixture)
+    {
+        struct TFailedListTransport: TStorageTransportMock
+        {
+            TFuture<NKikimrBlobStorage::NDDisk::TEvListPersistentBufferResult>
+            ListPBufferEntries(const NTransport::THostConnection&) override
+            {
+                NKikimrBlobStorage::NDDisk::TEvListPersistentBufferResult result;
+                result.SetStatus(TReplyStatus::ERROR);
+                return MakeFuture(std::move(result));
+            }
+        };
+
+        auto executor = MakeExecutor();
+        auto dbg = MakeDirectBlockGroup(
+            executor,
+            std::make_unique<TFailedListTransport>());
+        RunAndGetInitialReady(dbg).GetValue(WaitTimeout);
+        auto restore = RunOnExecutor(
+            executor,
+            [dbg] { return dbg->RestoreDBGPBuffers(42); });
+        UNIT_ASSERT_VALUES_UNEQUAL(S_OK, GetResponse(restore).Error.GetCode());
+    }
+
     Y_UNIT_TEST_F(ShouldReadWriteOnQuorum, TDBGFixture)
     {
         auto executor = MakeExecutor();

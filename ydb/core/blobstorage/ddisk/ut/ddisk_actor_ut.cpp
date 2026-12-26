@@ -2149,7 +2149,10 @@ Y_UNIT_TEST_SUITE(TDDiskActorTest) {
     Y_UNIT_TEST(PersistentBufferRestoreReadError) {
         TTestContext ctx;
         const auto disk = StartDDiskRestore(ctx, 14, 1, {114000, 114001, 114002, 114003}, 1);
-        auto first = ctx.WaitPDiskRequest<NPDisk::TEvChunkReadRaw>(disk);
+        std::vector<std::unique_ptr<TEventHandle<NPDisk::TEvChunkReadRaw>>> reads;
+        for (ui32 i = 0; i < PersistentBufferInitChunks; ++i) {
+            reads.push_back(ctx.WaitPDiskRequest<NPDisk::TEvChunkReadRaw>(disk));
+        }
         const auto creds = Connect(ctx, disk.PBServiceId, 55, 1);
         SendToDDisk(ctx, disk.PBServiceId, new NDDisk::TEvListPersistentBuffer(creds));
         auto info = SendToDDiskAndWait<NDDisk::TEvPersistentBufferInfo>(
@@ -2168,9 +2171,7 @@ Y_UNIT_TEST_SUITE(TDDiskActorTest) {
             return true;
         };
         const TString zeros(TTestContext::ChunkSize, '\0');
-        ctx.SendPDiskResponse(disk, *first, new NPDisk::TEvChunkReadRawResult(TRope(zeros)));
-        for (ui32 i = 1; i < PersistentBufferInitChunks; ++i) {
-            auto read = ctx.WaitPDiskRequest<NPDisk::TEvChunkReadRaw>(disk);
+        for (const auto& read : reads) {
             ctx.SendPDiskResponse(disk, *read, new NPDisk::TEvChunkReadRawResult(TRope(zeros)));
         }
         auto list = WaitFromDDisk<NDDisk::TEvListPersistentBufferResult>(ctx);

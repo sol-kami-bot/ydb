@@ -1045,11 +1045,13 @@ NThreading::TFuture<TDBGRestoreResponse> TDirectBlockGroup::RestoreDBGPBuffers(
          promise = std::move(promise),
          threadChecker = ExecutorThreadChecker.CreateDelegate(),
          vChunkIndex]   //
-        (const TFuture<void>&) mutable
+        (const TFuture<NProto::TError>& result) mutable
         {
             Y_ABORT_UNLESS(threadChecker.Check());
 
-            if (auto self = weakSelf.lock()) {
+            if (HasError(result.GetValue())) {
+                promise.SetValue(TDBGRestoreResponse{.Error = result.GetValue()});
+            } else if (auto self = weakSelf.lock()) {
                 self->DoRestore(std::move(promise), vChunkIndex);
             } else {
                 promise.SetValue(
@@ -1422,18 +1424,14 @@ void TDirectBlockGroup::OnConnectionEstablished(
             Oracle.OnDDiskConnected(index, TInstant::Now());
         }
         // INVARIANT: PBuffer does NOT require a session/lock
-    } else if (IsInitialized()) {
+    } else {
         LOG_ERROR(
             *ActorSystem,
             NKikimrServices::NBS_PARTITION,
-            "%s connection failed for host %s (post-init): %s",
+            "%s connection failed for host %s: %s",
             LogTitle.GetWithTime().c_str(),
             PrintHostIndex(static_cast<THostIndex>(index)).c_str(),
             FormatError(error).c_str());
-    } else {
-        // TODO (future phase): handle the error code/BLOCKED, transition to
-        // Broken/suicide.
-        Y_ABORT("Unhandled branch of connect error");
     }
 
     // ConnectPromise resolves both "connection ready" and "session ready" in
@@ -1492,7 +1490,7 @@ bool TDirectBlockGroup::HasPBufferQuorum() const
 
     size_t sessionsEstablishedCount = 0;
     for (const auto& c: PBufferConnections) {
-        if (c.ConnectPromise.HasValue()) {
+        if (c.GetFuture().HasValue() && !HasError(c.GetFuture().GetValue())) {
             ++sessionsEstablishedCount;
         }
     }
@@ -1538,17 +1536,21 @@ void TDirectBlockGroup::OnPBuffersListed(
 {
     Y_ABORT_UNLESS(ExecutorThreadChecker.Check());
 
+    // An incomplete list cannot establish the absence of records for ANY
+    // vchunk, including those not mentioned by the responding hosts.
+    if (HasError(response.Error)) {
+        RestoredPBuffersPromise.SetValue(response.Error);
+        return;
+    }
+
     for (const auto& [hostIndex, metaVector]: response.Meta) {
         for (const auto& meta: metaVector) {
             auto& restoredPBuffer = RestoredPBuffers[meta.VChunkIndex];
-            if (HasError(response.Error)) {
-                restoredPBuffer.Error = response.Error;
-            }
             restoredPBuffer.Meta.push_back(
                 {.Lsn = meta.Lsn, .Range = meta.Range, .HostIndex = hostIndex});
         }
     }
-    RestoredPBuffersPromise.SetValue();
+    RestoredPBuffersPromise.SetValue(MakeError(S_OK));
 }
 
 void TDirectBlockGroup::DoRestore(

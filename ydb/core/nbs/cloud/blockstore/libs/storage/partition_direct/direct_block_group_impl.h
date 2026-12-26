@@ -278,8 +278,8 @@ private:
     NThreading::TPromise<void> InitialReadyPromise = NThreading::NewPromise();
 
     THashMap<ui32, TDBGRestoreResponse> RestoredPBuffers;
-    NThreading::TPromise<void> RestoredPBuffersPromise =
-        NThreading::NewPromise();
+    NThreading::TPromise<NProto::TError> RestoredPBuffersPromise =
+        NThreading::NewPromise<NProto::TError>();
 };
 
 }   // namespace NYdb::NBS::NBlockStore::NStorage::NPartitionDirect

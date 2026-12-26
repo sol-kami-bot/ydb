@@ -63,6 +63,9 @@ void TRestoreRequestExecutor::OnResponse(
     THostIndex hostIndex,
     TListPBufferResponse response)
 {
+    if (Promise.IsReady()) {
+        return;
+    }
     if (HasError(response.Error)) {
         Reply(response.Error);
         return;
