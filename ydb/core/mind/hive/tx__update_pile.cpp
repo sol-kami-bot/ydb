@@ -30,12 +30,11 @@ public:
             }
             if (pileInfo.State != wardenPileInfo.State) {
                 if (!NBridge::PileStateTraits(wardenPileInfo.State).AllowsConnection) {
-                    for (auto nodeId : pileInfo.Nodes) {
-                        auto* nodeInfo = Self->FindNode(nodeId);
-                        if (!nodeInfo) {
+                    for (const auto& [nodeId, nodeInfo] : Self->Nodes) {
+                        if (nodeInfo.BridgePileId != pileId) {
                             continue;
                         }
-                        for (const auto& [_, tablets] : nodeInfo->Tablets) {
+                        for (const auto& [_, tablets] : nodeInfo.Tablets) {
                             TabletsToRestart.reserve(TabletsToRestart.size() + tablets.size());
                             TabletsToRestart.insert(TabletsToRestart.end(), tablets.begin(), tablets.end());
                         }

@@ -76,17 +76,6 @@ public:
                         return true;
                     }
                 }
-                if (tablet->BootTime != TInstant()) {
-                    TDuration startTime = now - tablet->BootTime;
-                    if (startTime > TDuration::Seconds(30)) {
-                        YDB_LOG_WARN("THive::TTxUpdateTabletStatus::Execute tablet start took too long",
-                            {"logPrefix", GetLogPrefix()},
-                            {"fullTabletId", tablet->GetFullTabletId()},
-                            {"startTimeSeconds", startTime.Seconds()});
-                    }
-                    Self->TabletCounters->Percentile()[NHive::COUNTER_TABLETS_START_TIME].IncrementFor(startTime.MilliSeconds());
-                    Self->UpdateCounterTabletsStarting(-1);
-                }
                 TNodeInfo* node = Self->FindNode(Local.NodeId());
                 if (node == nullptr) {
                     // event from IC about disconnection of the node could overtake events from the node itself because of Pipe Server
@@ -98,6 +87,18 @@ public:
                         tablet->SendStopTablet(Local, SideEffects);
                     }
                     return true;
+                }
+                if (tablet->BootTime != TInstant()) {
+                    TDuration startTime = now - tablet->BootTime;
+                    if (startTime > TDuration::Seconds(30)) {
+                        YDB_LOG_WARN("THive::TTxUpdateTabletStatus::Execute tablet start took too long",
+                            {"logPrefix", GetLogPrefix()},
+                            {"fullTabletId", tablet->GetFullTabletId()},
+                            {"startTimeSeconds", startTime.Seconds()});
+                    }
+                    Self->TabletCounters->Percentile()[NHive::COUNTER_TABLETS_START_TIME].IncrementFor(startTime.MilliSeconds());
+                    Self->UpdateCounterTabletsStarting(-1);
+                    tablet->BootTime = {};
                 }
                 tablet->NotifyOnRestart("OK", SideEffects);
                 for (const TActorId& actor : Self->ActorsWaitingToMoveTablets) {

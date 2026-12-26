@@ -11388,6 +11388,10 @@ Y_UNIT_TEST_SUITE(THiveTest) {
         std::optional<TBlockEvents<NHive::TEvPrivate::TEvRestartComplete>> blockComplete(std::in_place, runtime);
         bridge.Promote(1);
         UNIT_ASSERT_C(WaitUntil(runtime, [&] { return blockComplete->size() >= DRAIN_INFLIGHT; }), "pile drain did not start");
+        runtime.SimulateSleep(TDuration::MilliSeconds(100));
+        UNIT_ASSERT_VALUES_EQUAL(blockComplete->size(), DRAIN_INFLIGHT);
+        const ui32 remainingBeforeReboot = inPile(0);
+        UNIT_ASSERT_VALUES_EQUAL(remainingBeforeReboot, NUM_TABLETS - DRAIN_INFLIGHT);
         UNIT_ASSERT(IsPileDrainPersisted(runtime, hiveTablet, sender, 0));
 
         // Hive restarts mid-drain: the pile 0 Locals resync tablets that are not allowed in their pile anymore
@@ -11411,11 +11415,13 @@ Y_UNIT_TEST_SUITE(THiveTest) {
             }
             return true;
         }), "pile 0 Locals did not resync");
+        UNIT_ASSERT_C(WaitUntil(runtime, [&] { return blockComplete->size() >= DRAIN_INFLIGHT; }), "pile drain did not resume");
         runtime.SimulateSleep(TDuration::MilliSeconds(100));
 
-        // only the drain moves tablets out of pile 0, at most DrainInflight at a time
-        UNIT_ASSERT_C(stopsInPile0 <= DRAIN_INFLIGHT + 1, "resync stopped " << stopsInPile0 << " tablets in pile 0 at once");
-        UNIT_ASSERT_C(inPile(0) >= NUM_TABLETS - 2 * DRAIN_INFLIGHT - 1, "resync moved " << inPile(1) << " tablets out of pile 0 at once");
+        // The new drain has its own in-flight limit while completions are blocked.
+        UNIT_ASSERT_VALUES_EQUAL(blockComplete->size(), DRAIN_INFLIGHT);
+        UNIT_ASSERT_C(stopsInPile0 <= DRAIN_INFLIGHT, "resync stopped " << stopsInPile0 << " tablets in pile 0 at once");
+        UNIT_ASSERT_VALUES_EQUAL(inPile(0), remainingBeforeReboot - DRAIN_INFLIGHT);
         UNIT_ASSERT(IsPileDrainPersisted(runtime, hiveTablet, sender, 0));
 
         blockComplete->Stop().Unblock();

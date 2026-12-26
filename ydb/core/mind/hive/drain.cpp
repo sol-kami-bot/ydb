@@ -299,12 +299,6 @@ public:
 
 THiveDrain* THive::StartHiveDrain(TDrainTarget target, TDrainSettings settings) {
     std::unordered_set<TNodeId> nodes = std::visit(TGetNodes{this}, target);
-    if (const auto* pileId = std::get_if<TBridgePileId>(&target)) {
-        std::erase_if(nodes, [&](TNodeId id) {
-            const auto* node = FindNode(id);
-            return !node || node->BridgePileId != *pileId || node->Drain;
-        });
-    }
     std::erase_if(nodes, [this](TNodeId nodeId) { return !BalancerNodes.emplace(nodeId).second; });
     if (nodes.empty()) {
         YDB_LOG_WARN("Cannot start drain: no available nodes",
